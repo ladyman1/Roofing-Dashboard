@@ -1,10 +1,49 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const { parseRoofingCsv, detectDelimiter } = require('../src/services/csvParser');
+const http = require('http');
+const express = require('express');
+
+// Isolate test database so running tests NEVER overwrites the live data/roofing.db
+const TEST_DB_PATH = path.join(__dirname, '../data/test_roofing_isolated.db');
+if (fs.existsSync(TEST_DB_PATH)) {
+  fs.unlinkSync(TEST_DB_PATH);
+}
+process.env.DATABASE_URL = `sqlite:${TEST_DB_PATH}`;
+process.env.DB_CLIENT = 'sqlite3';
+
+const { parseRoofingCsv, detectDelimiter, parseDateToIso, extractYearMonth } = require('../src/services/csvParser');
 const { initSchema } = require('../src/db/schema');
 const { seedInitialData } = require('../src/services/seeder');
 const { db, getDbDialect } = require('../src/db/knex');
+const apiRoutes = require('../src/routes/api');
+
+function httpRequest(port, method, urlPath, { token = null, body = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const payload = body ? JSON.stringify(body) : null;
+    const headers = {};
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    if (payload) {
+      headers['Content-Type'] = 'application/json';
+      headers['Content-Length'] = Buffer.byteLength(payload);
+    }
+
+    const req = http.request({ hostname: '127.0.0.1', port, path: urlPath, method, headers }, (res) => {
+      let data = '';
+      res.on('data', chunk => { data += chunk; });
+      res.on('end', () => {
+        try {
+          resolve({ status: res.statusCode, body: JSON.parse(data) });
+        } catch (e) {
+          resolve({ status: res.statusCode, body: data });
+        }
+      });
+    });
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
 
 async function runTests() {
   console.log('--- STARTING ROOFING DASHBOARD VERIFICATION TESTS ---');
@@ -352,11 +391,140 @@ async function runTests() {
   const budgetsWithActuals = await db('monthly_budgets').whereNotNull('actual_sales').count('* as count').first();
   assert.strictEqual(Number(Object.values(budgetsWithActuals)[0]), 0, 'No monthly budgets should have actual_sales');
 
-  // Re-seed initial sample data so local environment is left in working order
+  // Re-seed initial sample data
   await seedInitialData(true);
   const reseededCount = await db('sales_records').count('* as count').first();
   assert.strictEqual(Number(Object.values(reseededCount)[0]), 20, 'Reseeded database has 20 records');
   console.log('✓ Admin Clear All Data and re-seeding verified.');
+
+  // Test 16: Extended date parsing & year/month extraction
+  console.log('[TEST 16] Verifying extended CSV date parsing & year/month extraction...');
+  assert.strictEqual(parseDateToIso('31/12/2026'), '2026-12-31');
+  assert.strictEqual(parseDateToIso('31/01/27'), '2027-01-31');
+  assert.strictEqual(parseDateToIso('2028-02-29'), '2028-02-29');
+  assert.strictEqual(parseDateToIso('Dec 2026'), '2026-12-01');
+  assert.strictEqual(parseDateToIso('12/2027'), '2027-12-01');
+  assert.strictEqual(parseDateToIso('31-Jan-2028'), '2028-01-31');
+  assert.deepStrictEqual(extractYearMonth('2027-01-31', '31/01/2027'), { year: 2027, month: 1 });
+  assert.deepStrictEqual(extractYearMonth(null, 'December 2025'), { year: 2025, month: 12 });
+  console.log('✓ Extended date parsing and year/month recognition passed.');
+
+  // Spin up Express API for end-to-end HTTP route verification
+  const app = express();
+  app.use(express.json({ limit: '5mb' }));
+  app.use('/api', apiRoutes);
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const port = server.address().port;
+
+  try {
+    // Test 17: Live server date & no hardcoded 'August' fallback on empty year
+    console.log('[TEST 17] Verifying live calendar date & empty-year monthly report (no August fallback)...');
+    const healthRes = await httpRequest(port, 'GET', '/api/health');
+    assert.strictEqual(healthRes.status, 200);
+    assert.ok(healthRes.body.server_date && healthRes.body.server_date.year === new Date().getFullYear(), 'Health must report live server year');
+
+    const emptyYearRes = await httpRequest(port, 'GET', '/api/monthly-report?year=2028', { token: adminToken });
+    assert.strictEqual(emptyYearRes.status, 200);
+    assert.strictEqual(emptyYearRes.body.year, 2028);
+    assert.strictEqual(emptyYearRes.body.months.length, 12, 'Empty year must auto-initialize 12 months');
+    assert.strictEqual(emptyYearRes.body.latest_actual_month, 0);
+    assert.strictEqual(emptyYearRes.body.ytd_summary.latest_month_name, null, 'Must never fall back to August when no actuals exist');
+    console.log('✓ Empty year auto-initialization and null latest_month_name verified.');
+
+    // Test 18: Multi-year CSV upload, year recognition & smart Prior-Year linkage
+    console.log('[TEST 18] Verifying multi-year upload recognition & automatic Prior-Year actuals linkage...');
+    const csv2027Jan = [
+      'Date,TOSM,TOSM description,SubGroup,SubGroup description,Sales,Cost,Margin,%,Quantity,Invoices,Credits,YTD Sales,YTD Cost,YTD Margin,YTD %,YTD Quantity,YTD Invoices,YTD Credits',
+      '31/01/2027,0,Credit stock sales,RS,Slates & Tiles,125000,90000,35000,28.00,1000,120,2,125000,90000,35000,28.00,1000,120,2'
+    ].join('\n');
+
+    const upload2027 = await httpRequest(port, 'POST', '/api/upload', {
+      token: adminToken,
+      body: { content: csv2027Jan, filename: 'jan_2027.csv', overwrite_period: true }
+    });
+    assert.strictEqual(upload2027.status, 200, `Upload 2027 failed: ${JSON.stringify(upload2027.body)}`);
+    assert.strictEqual(upload2027.body.detected_year, 2027, 'Upload must detect year 2027');
+    assert.strictEqual(upload2027.body.detected_month, 1, 'Upload must detect month 1');
+    assert.strictEqual(upload2027.body.detected_month_name, 'January');
+
+    // Verify batch stored reporting_year and reporting_month
+    const batch2027 = await db('upload_batches').where('id', upload2027.body.batch_id).first();
+    assert.strictEqual(Number(batch2027.reporting_year), 2027);
+    assert.strictEqual(Number(batch2027.reporting_month), 1);
+
+    // Verify /api/years includes 2027 & 2026
+    const yearsRes = await httpRequest(port, 'GET', '/api/years', { token: adminToken });
+    assert.strictEqual(yearsRes.status, 200);
+    assert.ok(yearsRes.body.years.includes(2027), 'Years endpoint must include 2027');
+    assert.ok(yearsRes.body.years.includes(2026), 'Years endpoint must include 2026');
+
+    // Verify smart Prior-Year linkage: 2027 Month 8 should auto-pull 2026 Month 8 actuals (£203,496.89)
+    const report2027 = await httpRequest(port, 'GET', '/api/monthly-report?year=2027', { token: adminToken });
+    assert.strictEqual(report2027.status, 200);
+    const jan2027 = report2027.body.months.find(m => m.month === 1);
+    assert.strictEqual(jan2027.has_actual, true);
+    assert.strictEqual(jan2027.actual_sales, 125000);
+    const aug2027 = report2027.body.months.find(m => m.month === 8);
+    assert.strictEqual(aug2027.prior_year_source, 'previous_year_actuals', '2027 Aug must auto-link to 2026 Aug actuals');
+    assert.strictEqual(aug2027.prior_year_sales, 203496.89, '2027 Aug prior year sales must equal 2026 Aug actuals');
+    console.log('✓ Multi-year CSV recognition and smart Prior-Year linkage verified.');
+
+    // Test 19: Full YTD cutoff & Yearly Performance History endpoint
+    console.log('[TEST 19] Verifying Full YTD cutoff & /api/yearly-history aggregation...');
+    const liveMonth = new Date().getMonth() + 1;
+    const liveYear = new Date().getFullYear();
+
+    const curYearReport = await httpRequest(port, 'GET', `/api/monthly-report?year=${liveYear}`, { token: adminToken });
+    assert.strictEqual(curYearReport.status, 200);
+    assert.strictEqual(curYearReport.body.ytd_cutoff_month, liveMonth, 'Current year Full YTD cutoff must equal current calendar month');
+
+    const historyRes = await httpRequest(port, 'GET', '/api/yearly-history', { token: adminToken });
+    assert.strictEqual(historyRes.status, 200);
+    const hist2026 = historyRes.body.years.find(y => y.year === 2026);
+    const hist2027 = historyRes.body.years.find(y => y.year === 2027);
+    assert.ok(hist2026, 'Yearly history must contain 2026');
+    assert.ok(hist2027, 'Yearly history must contain 2027');
+    assert.strictEqual(hist2026.actual_sales, 203496.89);
+    assert.strictEqual(hist2027.actual_sales, 125000);
+    assert.strictEqual(historyRes.body.summary.best_year.year, 2026);
+    console.log('✓ Full YTD cutoff and Yearly Performance History verified.');
+
+    // Test 20: SubGroup-filtered Monthly & YTD Invoice Transactions + /api/subgroup-options
+    console.log('[TEST 20] Verifying SubGroup filtering for Monthly & YTD Invoice Transactions...');
+    const allKpisAug = await httpRequest(port, 'GET', '/api/kpis?date=31/08/2026', { token: adminToken });
+    assert.strictEqual(allKpisAug.status, 200);
+    assert.strictEqual(allKpisAug.body.period.invoices, 2499, 'Unfiltered Aug monthly invoices must equal 2,499');
+
+    const rbKpisAug = await httpRequest(port, 'GET', '/api/kpis?date=31/08/2026&subgroup=RB', { token: adminToken });
+    assert.strictEqual(rbKpisAug.status, 200);
+    assert.strictEqual(rbKpisAug.body.period.invoices, 842, 'RB Aug monthly invoices (499 + 343) must equal 842');
+    assert.strictEqual(rbKpisAug.body.ytd.invoices, 6579, 'RB Aug YTD invoices (3952 + 2627) must equal 6,579');
+    assert.strictEqual(rbKpisAug.body.period.credits, 15, 'RB Aug credits (6 + 9) must equal 15');
+
+    const rbKpisYtd = await httpRequest(port, 'GET', '/api/kpis?date=all&year=2026&subgroup=RB', { token: adminToken });
+    assert.strictEqual(rbKpisYtd.status, 200);
+    assert.strictEqual(rbKpisYtd.body.ytd.invoices, 6579, 'RB Full YTD 2026 invoices must equal 6,579');
+
+    const rbSubgroups = await httpRequest(port, 'GET', '/api/subgroups?date=31/08/2026&subgroup=RB', { token: adminToken });
+    assert.strictEqual(rbSubgroups.status, 200);
+    assert.strictEqual(rbSubgroups.body.subgroups.length, 1, 'SubGroup filter must return only RB');
+    assert.strictEqual(rbSubgroups.body.subgroups[0].invoices, 842);
+    assert.strictEqual(rbSubgroups.body.subgroups[0].ytd_invoices, 6579);
+
+    const searchBattens = await httpRequest(port, 'GET', '/api/kpis?date=31/08/2026&search=Battens', { token: adminToken });
+    assert.strictEqual(searchBattens.status, 200);
+    assert.strictEqual(searchBattens.body.period.invoices, 842, 'Search by Category Description must filter KPIs');
+    assert.strictEqual(searchBattens.body.ytd.invoices, 6579, 'Search by Category Description must filter YTD invoices');
+
+    const subOpts = await httpRequest(port, 'GET', '/api/subgroup-options?year=2026', { token: adminToken });
+    assert.strictEqual(subOpts.status, 200);
+    assert.ok(subOpts.body.subgroups.length >= 17, 'SubGroup options catalog must list all available groups');
+    console.log('✓ SubGroup & search filtering for Monthly/YTD invoice transactions verified.');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 
   console.log('--- ALL TESTS COMPLETED SUCCESSFULLY! ---');
 }
@@ -364,10 +532,12 @@ async function runTests() {
 runTests()
   .then(async () => {
     await db.destroy();
+    if (fs.existsSync(TEST_DB_PATH)) fs.unlinkSync(TEST_DB_PATH);
     process.exit(0);
   })
   .catch(async (err) => {
     console.error('TEST FAILED:', err);
     await db.destroy();
+    if (fs.existsSync(TEST_DB_PATH)) fs.unlinkSync(TEST_DB_PATH);
     process.exit(1);
   });

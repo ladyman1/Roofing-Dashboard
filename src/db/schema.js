@@ -1,4 +1,5 @@
 const { db } = require('./knex');
+const { extractYearMonth } = require('../services/csvParser');
 
 async function initSchema() {
   const hasBatches = await db.schema.hasTable('upload_batches');
@@ -10,9 +11,43 @@ async function initSchema() {
       table.integer('row_count').defaultTo(0);
       table.decimal('total_sales', 14, 2).defaultTo(0.00);
       table.string('reporting_date', 20).nullable();
+      table.integer('reporting_year').nullable();
+      table.integer('reporting_month').nullable();
       table.text('notes').nullable();
+
+      table.index(['reporting_year', 'reporting_month'], 'idx_batches_year_month');
     });
     console.log('[DB] Created table: upload_batches');
+  } else {
+    const hasReportingYear = await db.schema.hasColumn('upload_batches', 'reporting_year');
+    if (!hasReportingYear) {
+      await db.schema.table('upload_batches', (table) => {
+        table.integer('reporting_year').nullable();
+      });
+      console.log('[DB] Added column reporting_year to upload_batches');
+    }
+    const hasReportingMonth = await db.schema.hasColumn('upload_batches', 'reporting_month');
+    if (!hasReportingMonth) {
+      await db.schema.table('upload_batches', (table) => {
+        table.integer('reporting_month').nullable();
+      });
+      console.log('[DB] Added column reporting_month to upload_batches');
+    }
+
+    // Backfill reporting_year and reporting_month on existing batches where missing
+    const batchesToBackfill = await db('upload_batches')
+      .whereNull('reporting_year')
+      .orWhereNull('reporting_month')
+      .select('id', 'reporting_date');
+
+    for (const batch of batchesToBackfill) {
+      const ym = extractYearMonth(null, batch.reporting_date);
+      if (ym) {
+        await db('upload_batches')
+          .where('id', batch.id)
+          .update({ reporting_year: ym.year, reporting_month: ym.month });
+      }
+    }
   }
 
   const hasSales = await db.schema.hasTable('sales_records');
@@ -60,7 +95,7 @@ async function initSchema() {
   if (!hasBudgets) {
     await db.schema.createTable('monthly_budgets', (table) => {
       table.increments('id').primary();
-      table.integer('year').notNullable().defaultTo(2026);
+      table.integer('year').notNullable();
       table.integer('month').notNullable(); // 1 - 12
       table.string('month_name', 20).notNullable();
       table.decimal('budget_sales', 14, 2).defaultTo(0.00);

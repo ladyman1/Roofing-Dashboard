@@ -1,13 +1,8 @@
 const fs = require('fs');
 const path = require('path');
 const { db } = require('../db/knex');
-const { parseRoofingCsv } = require('./csvParser');
+const { parseRoofingCsv, extractYearMonth, MONTH_NAMES } = require('./csvParser');
 const { hashPassword } = require('./auth');
-
-const MONTH_NAMES = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December'
-];
 
 const DEFAULT_BUDGETS_2026 = [
   { month: 1, budget_sales: 185000, budget_margin: 48100, budget_margin_pct: 26.0, prior_year_sales: 172500, prior_year_margin: 43125, prior_year_margin_pct: 25.0 },
@@ -24,10 +19,54 @@ const DEFAULT_BUDGETS_2026 = [
   { month: 12, budget_sales: 160000, budget_margin: 41600, budget_margin_pct: 26.0, prior_year_sales: 148000, prior_year_margin: 37740, prior_year_margin_pct: 25.5 }
 ];
 
+async function ensureYearBudgets(year) {
+  const targetYear = parseInt(year, 10);
+  if (isNaN(targetYear) || targetYear < 2000 || targetYear > 2100) {
+    throw new Error(`Invalid year: ${year}`);
+  }
+
+  const existing = await db('monthly_budgets')
+    .where('year', targetYear)
+    .select('month');
+  const existingMonths = new Set(existing.map(r => Number(r.month)));
+
+  const missingRows = [];
+  for (let m = 1; m <= 12; m++) {
+    if (!existingMonths.has(m)) {
+      missingRows.push({
+        year: targetYear,
+        month: m,
+        month_name: MONTH_NAMES[m - 1],
+        budget_sales: 0,
+        budget_margin: 0,
+        budget_margin_pct: 26.0,
+        actual_sales: null,
+        actual_margin: null,
+        actual_margin_pct: null,
+        prior_year_sales: 0,
+        prior_year_margin: 0,
+        prior_year_margin_pct: 25.5,
+        notes: `${targetYear} Roofing Department Target`
+      });
+    }
+  }
+
+  if (missingRows.length > 0) {
+    await db('monthly_budgets').insert(missingRows);
+    console.log(`[SEED] Initialized ${missingRows.length} monthly budget slot(s) for ${targetYear}.`);
+  }
+
+  return { initialized: missingRows.length, year: targetYear };
+}
+
 async function seedMonthlyBudgets(force = false) {
   const countRes = await db('monthly_budgets').count('* as total').first();
   const currentCount = parseInt(countRes ? (countRes.total || countRes['count(*)']) : 0, 10);
+  const currentYear = new Date().getFullYear();
+
   if (currentCount >= 12 && !force) {
+    // Make sure current calendar year also has all 12 slots ready
+    await ensureYearBudgets(currentYear);
     return { seeded: false, count: currentCount };
   }
 
@@ -50,6 +89,11 @@ async function seedMonthlyBudgets(force = false) {
 
   await db('monthly_budgets').insert(rows);
   console.log(`[SEED] Seeded ${rows.length} monthly budgets for 2026.`);
+
+  if (currentYear !== 2026) {
+    await ensureYearBudgets(currentYear);
+  }
+
   return { seeded: true, count: rows.length };
 }
 
@@ -115,6 +159,7 @@ async function seedInitialData(force = false) {
   const rows = parseRoofingCsv(content);
   const totalSales = rows.reduce((sum, r) => sum + r.sales, 0);
   const reportingDate = rows[0]?.record_date || '31/08/2026';
+  const ym = extractYearMonth(rows[0]?.iso_date, reportingDate);
 
   // Insert batch
   const [batchId] = await db('upload_batches').insert({
@@ -122,6 +167,8 @@ async function seedInitialData(force = false) {
     row_count: rows.length,
     total_sales: Number(totalSales.toFixed(2)),
     reporting_date: reportingDate,
+    reporting_year: ym ? ym.year : null,
+    reporting_month: ym ? ym.month : null,
     notes: 'Initial August 2026 baseline data'
   }).returning('id');
 
@@ -147,6 +194,7 @@ async function seedInitialData(force = false) {
 module.exports = {
   seedInitialData,
   seedMonthlyBudgets,
+  ensureYearBudgets,
   seedDefaultUsers,
   MONTH_NAMES
 };

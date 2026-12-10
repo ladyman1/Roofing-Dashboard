@@ -40,29 +40,128 @@ function parseNumber(val, defaultVal = 0) {
   return isNaN(num) ? defaultVal : num;
 }
 
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December'
+];
+
+const MONTH_NAME_MAP = {
+  jan: 1, january: 1,
+  feb: 2, february: 2,
+  mar: 3, march: 3,
+  apr: 4, april: 4,
+  may: 5,
+  jun: 6, june: 6,
+  jul: 7, july: 7,
+  aug: 8, august: 8,
+  sep: 9, sept: 9, september: 9,
+  oct: 10, october: 10,
+  nov: 11, november: 11,
+  dec: 12, december: 12
+};
+
 function parseDateToIso(dateStr) {
   if (!dateStr) return null;
   const str = String(dateStr).trim();
-  
+  if (!str || str.toUpperCase() === 'N/A') return null;
+
   // Handle DD/MM/YYYY or DD-MM-YYYY
-  const dmyMatch = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  const dmyMatch = str.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{4})$/);
   if (dmyMatch) {
     const day = dmyMatch[1].padStart(2, '0');
     const month = dmyMatch[2].padStart(2, '0');
     const year = dmyMatch[3];
-    return `${year}-${month}-${day}`;
+    if (parseInt(month, 10) >= 1 && parseInt(month, 10) <= 12) {
+      return `${year}-${month}-${day}`;
+    }
   }
 
-  // Handle YYYY-MM-DD
-  const ymdMatch = str.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+  // Handle DD/MM/YY or DD-MM-YY (2-digit year -> 20YY)
+  const dmyShortMatch = str.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2})$/);
+  if (dmyShortMatch) {
+    const day = dmyShortMatch[1].padStart(2, '0');
+    const month = dmyShortMatch[2].padStart(2, '0');
+    const year = `20${dmyShortMatch[3]}`;
+    if (parseInt(month, 10) >= 1 && parseInt(month, 10) <= 12) {
+      return `${year}-${month}-${day}`;
+    }
+  }
+
+  // Handle YYYY-MM-DD or YYYY/MM/DD (with optional time suffix)
+  const ymdMatch = str.match(/^(\d{4})[\/\-\.](\d{1,2})[\/\-\.](\d{1,2})(?:[T\s].*)?$/);
   if (ymdMatch) {
     const year = ymdMatch[1];
     const month = ymdMatch[2].padStart(2, '0');
     const day = ymdMatch[3].padStart(2, '0');
-    return `${year}-${month}-${day}`;
+    if (parseInt(month, 10) >= 1 && parseInt(month, 10) <= 12) {
+      return `${year}-${month}-${day}`;
+    }
+  }
+
+  // Handle YYYY-MM or YYYY/MM
+  const ymMatch = str.match(/^(\d{4})[\/\-](\d{1,2})$/);
+  if (ymMatch) {
+    const year = ymMatch[1];
+    const monthNum = parseInt(ymMatch[2], 10);
+    if (monthNum >= 1 && monthNum <= 12) {
+      return `${year}-${String(monthNum).padStart(2, '0')}-01`;
+    }
+  }
+
+  // Handle MM/YYYY or MM-YYYY
+  const myMatch = str.match(/^(\d{1,2})[\/\-](\d{4})$/);
+  if (myMatch) {
+    const monthNum = parseInt(myMatch[1], 10);
+    const year = myMatch[2];
+    if (monthNum >= 1 && monthNum <= 12) {
+      return `${year}-${String(monthNum).padStart(2, '0')}-01`;
+    }
+  }
+
+  // Handle DD MMM YYYY / DD-MMM-YYYY / DD MMMM YYYY
+  const dMonYMatch = str.match(/^(\d{1,2})[\s\-\/]([A-Za-z]+)[\s\-\/,]+(\d{2,4})$/);
+  if (dMonYMatch) {
+    const monthNum = MONTH_NAME_MAP[dMonYMatch[2].toLowerCase()];
+    if (monthNum) {
+      const day = dMonYMatch[1].padStart(2, '0');
+      const year = dMonYMatch[3].length === 2 ? `20${dMonYMatch[3]}` : dMonYMatch[3];
+      return `${year}-${String(monthNum).padStart(2, '0')}-${day}`;
+    }
+  }
+
+  // Handle MMM YYYY / MMMM YYYY (e.g., Dec 2026, December 2026)
+  const monYMatch = str.match(/^([A-Za-z]+)[\s\-\/,]+(\d{2,4})$/);
+  if (monYMatch) {
+    const monthNum = MONTH_NAME_MAP[monYMatch[1].toLowerCase()];
+    if (monthNum) {
+      const year = monYMatch[2].length === 2 ? `20${monYMatch[2]}` : monYMatch[2];
+      return `${year}-${String(monthNum).padStart(2, '0')}-01`;
+    }
   }
 
   return str;
+}
+
+function extractYearMonth(isoDate, recordDate) {
+  const candidates = [];
+  if (isoDate) candidates.push(String(isoDate).trim());
+  if (recordDate) {
+    const parsed = parseDateToIso(recordDate);
+    if (parsed) candidates.push(parsed);
+  }
+
+  for (const cand of candidates) {
+    const m = cand.match(/^(\d{4})-(\d{2})(?:-\d{2})?$/);
+    if (m) {
+      const year = parseInt(m[1], 10);
+      const month = parseInt(m[2], 10);
+      if (year >= 2000 && year <= 2100 && month >= 1 && month <= 12) {
+        return { year, month };
+      }
+    }
+  }
+
+  return null;
 }
 
 function normalizeHeaderKey(key) {
@@ -209,6 +308,8 @@ function parseRoofingCsv(content) {
 module.exports = {
   detectDelimiter,
   parseDateToIso,
+  extractYearMonth,
   parseRoofingCsv,
-  KNOWN_SUBGROUPS
+  KNOWN_SUBGROUPS,
+  MONTH_NAMES
 };

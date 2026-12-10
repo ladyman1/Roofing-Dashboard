@@ -1,8 +1,8 @@
 const express = require('express');
 const multer = require('multer');
 const { db, getDbDialect, isPg } = require('../db/knex');
-const { parseRoofingCsv } = require('../services/csvParser');
-const { seedInitialData } = require('../services/seeder');
+const { parseRoofingCsv, extractYearMonth, MONTH_NAMES } = require('../services/csvParser');
+const { seedInitialData, ensureYearBudgets } = require('../services/seeder');
 const {
   hashPassword,
   verifyPassword,
@@ -14,12 +14,35 @@ const {
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
 
+function getLiveCalendarDate() {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = now.getMonth() + 1;
+  const day = now.getDate();
+  return {
+    year,
+    month,
+    day,
+    month_name: MONTH_NAMES[month - 1],
+    iso: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+  };
+}
+
 // Helper to apply filters to query
-function applyFilters(query, { date, tosm, subgroup, search }) {
+function applyFilters(query, { date, year, tosm, subgroup, search }) {
   if (date && date !== 'all') {
     query.where(builder => {
       builder.where('record_date', date).orWhere('iso_date', date);
     });
+  } else if (year && year !== 'all') {
+    const parsedYear = parseInt(year, 10);
+    if (!isNaN(parsedYear)) {
+      query.where(builder => {
+        builder.where('iso_date', 'like', `${parsedYear}-%`)
+          .orWhere('record_date', 'like', `%/${parsedYear}`)
+          .orWhere('record_date', 'like', `%-${parsedYear}`);
+      });
+    }
   }
 
   if (tosm !== undefined && tosm !== null && tosm !== 'all' && tosm !== '') {
@@ -42,6 +65,326 @@ function applyFilters(query, { date, tosm, subgroup, search }) {
   return query;
 }
 
+// Helper: aggregate sales_records by year -> month
+async function getSalesActualsByYearMonth(targetYears = null) {
+  const query = db('sales_records').select(
+    'record_date',
+    'iso_date',
+    'sales',
+    'cost',
+    'margin',
+    'ytd_sales',
+    'ytd_cost',
+    'ytd_margin'
+  );
+
+  const rows = await query;
+  const targetSet = Array.isArray(targetYears) ? new Set(targetYears.map(Number)) : null;
+  const map = {};
+
+  for (const r of rows) {
+    const ym = extractYearMonth(r.iso_date, r.record_date);
+    if (!ym) continue;
+    if (targetSet && !targetSet.has(ym.year)) continue;
+
+    if (!map[ym.year]) map[ym.year] = {};
+    if (!map[ym.year][ym.month]) {
+      map[ym.year][ym.month] = { sales: 0, cost: 0, margin: 0, ytd_sales: 0, ytd_cost: 0, ytd_margin: 0 };
+    }
+    map[ym.year][ym.month].sales += Number(r.sales || 0);
+    map[ym.year][ym.month].cost += Number(r.cost || 0);
+    map[ym.year][ym.month].margin += Number(r.margin || 0);
+    map[ym.year][ym.month].ytd_sales += Number(r.ytd_sales || 0);
+    map[ym.year][ym.month].ytd_cost += Number(r.ytd_cost || 0);
+    map[ym.year][ym.month].ytd_margin += Number(r.ytd_margin || 0);
+  }
+
+  return map;
+}
+
+// Helper: resolve effective actuals for a given year (manual override > CSV aggregate)
+function resolveEffectiveActualsMap(year, budgetsRows = [], salesByMonth = {}) {
+  const result = {};
+  const budgetsByMonth = {};
+  for (const b of budgetsRows) {
+    budgetsByMonth[Number(b.month)] = b;
+  }
+
+  for (let m = 1; m <= 12; m++) {
+    const b = budgetsByMonth[m];
+    const act = salesByMonth[m];
+
+    if (b && b.actual_sales !== null && b.actual_sales !== undefined && b.actual_sales !== '') {
+      const actualSales = Number(Number(b.actual_sales).toFixed(2));
+      const actualMarginPct = b.actual_margin_pct !== null && b.actual_margin_pct !== undefined && b.actual_margin_pct !== ''
+        ? Number(b.actual_margin_pct)
+        : (b.budget_margin_pct ? Number(b.budget_margin_pct) : 26.0);
+      const actualMargin = b.actual_margin !== null && b.actual_margin !== undefined && b.actual_margin !== ''
+        ? Number(Number(b.actual_margin).toFixed(2))
+        : Number((actualSales * (actualMarginPct / 100)).toFixed(2));
+
+      result[m] = {
+        has_actual: true,
+        source: 'manual',
+        sales: actualSales,
+        margin: actualMargin,
+        margin_pct: actualMarginPct
+      };
+    } else if (act) {
+      const actualSales = Number(act.sales.toFixed(2));
+      const actualMargin = Number(act.margin.toFixed(2));
+      const actualMarginPct = actualSales > 0 ? Number(((actualMargin / actualSales) * 100).toFixed(2)) : 0;
+
+      result[m] = {
+        has_actual: true,
+        source: 'csv',
+        sales: actualSales,
+        margin: actualMargin,
+        margin_pct: actualMarginPct
+      };
+    } else {
+      result[m] = {
+        has_actual: false,
+        source: 'none',
+        sales: null,
+        margin: null,
+        margin_pct: null
+      };
+    }
+  }
+
+  return result;
+}
+
+// Helper: compute complete 12-month & Full YTD report for any year
+function buildYearReport(year, liveDate, budgetsRows, prevBudgetsRows, salesByYearMonth) {
+  const budgetsByMonth = {};
+  for (const b of budgetsRows) {
+    budgetsByMonth[Number(b.month)] = b;
+  }
+
+  const currentActuals = resolveEffectiveActualsMap(year, budgetsRows, salesByYearMonth[year] || {});
+  const prevYearActuals = resolveEffectiveActualsMap(year - 1, prevBudgetsRows || [], salesByYearMonth[year - 1] || {});
+
+  let cumBudget = 0;
+  let cumPriorYear = 0;
+  let latestActualMonth = 0;
+
+  const monthsData = [];
+  for (let m = 1; m <= 12; m++) {
+    const b = budgetsByMonth[m] || {
+      year,
+      month: m,
+      month_name: MONTH_NAMES[m - 1],
+      budget_sales: 0,
+      budget_margin: 0,
+      budget_margin_pct: 26.0,
+      prior_year_sales: 0,
+      prior_year_margin: 0,
+      prior_year_margin_pct: 25.5,
+      notes: null
+    };
+
+    const effActual = currentActuals[m];
+    const hasActual = effActual.has_actual;
+    const actualSales = effActual.sales;
+    const actualMargin = effActual.margin;
+    const actualMarginPct = effActual.margin_pct;
+
+    const budgetSales = Number(b.budget_sales || 0);
+    const budgetMargin = Number(b.budget_margin || 0);
+    const budgetMarginPct = Number(b.budget_margin_pct || (budgetSales > 0 ? ((budgetMargin / budgetSales) * 100).toFixed(2) : 0));
+
+    // Smart prior-year resolution: explicit manual prior_year_sales > 0 takes precedence,
+    // otherwise automatically pull from Year (Y - 1)'s recorded actuals for the same month.
+    let priorSales = Number(b.prior_year_sales || 0);
+    let priorMargin = Number(b.prior_year_margin || 0);
+    let priorMarginPct = Number(b.prior_year_margin_pct || (priorSales > 0 ? ((priorMargin / priorSales) * 100).toFixed(2) : 0));
+    let priorYearSource = priorSales > 0 ? 'manual' : 'none';
+
+    if (priorSales <= 0 && prevYearActuals[m] && prevYearActuals[m].has_actual) {
+      priorSales = prevYearActuals[m].sales;
+      priorMargin = prevYearActuals[m].margin;
+      priorMarginPct = prevYearActuals[m].margin_pct;
+      priorYearSource = 'previous_year_actuals';
+    }
+
+    // Variances vs Budget
+    const varBudgetSales = hasActual ? Number((actualSales - budgetSales).toFixed(2)) : null;
+    const varBudgetPct = hasActual && budgetSales > 0 ? Number(((varBudgetSales / budgetSales) * 100).toFixed(2)) : null;
+    const isUpBudget = hasActual ? actualSales >= budgetSales : null;
+
+    // Variances vs Last Year
+    const varPriorSales = hasActual ? Number((actualSales - priorSales).toFixed(2)) : null;
+    const varPriorPct = hasActual && priorSales > 0 ? Number(((varPriorSales / priorSales) * 100).toFixed(2)) : null;
+    const isUpPrior = hasActual ? actualSales >= priorSales : null;
+
+    // Margin Variances
+    const varBudgetMargin = hasActual ? Number((actualMargin - budgetMargin).toFixed(2)) : null;
+    const varBudgetMarginPct = hasActual ? Number((actualMarginPct - budgetMarginPct).toFixed(2)) : null;
+
+    cumBudget += budgetSales;
+    cumPriorYear += priorSales;
+    if (hasActual) {
+      latestActualMonth = Math.max(latestActualMonth, m);
+    }
+
+    monthsData.push({
+      month: m,
+      month_name: b.month_name || MONTH_NAMES[m - 1],
+      has_actual: hasActual,
+      actual_source: effActual.source,
+      actual_sales: actualSales,
+      actual_margin: actualMargin,
+      actual_margin_pct: actualMarginPct,
+      budget_sales: budgetSales,
+      budget_margin: budgetMargin,
+      budget_margin_pct: budgetMarginPct,
+      prior_year_sales: priorSales,
+      prior_year_margin: priorMargin,
+      prior_year_margin_pct: priorMarginPct,
+      prior_year_source: priorYearSource,
+      var_budget_sales: varBudgetSales,
+      var_budget_pct: varBudgetPct,
+      is_up_budget: isUpBudget,
+      var_prior_sales: varPriorSales,
+      var_prior_pct: varPriorPct,
+      is_up_prior: isUpPrior,
+      var_budget_margin: varBudgetMargin,
+      var_budget_margin_pct: varBudgetMarginPct,
+      notes: b.notes || null,
+      cum_actual_sales: null,
+      cum_budget_sales: Number(cumBudget.toFixed(2)),
+      cum_prior_year_sales: Number(cumPriorYear.toFixed(2))
+    });
+  }
+
+  // Running cumulative actuals across recorded months
+  let runningCumActual = 0;
+  for (const item of monthsData) {
+    if (item.has_actual) {
+      runningCumActual += item.actual_sales;
+      item.cum_actual_sales = Number(runningCumActual.toFixed(2));
+    } else {
+      item.cum_actual_sales = null;
+    }
+  }
+
+  // Determine YTD cutoff month based on live calendar date:
+  // - Past year: full 12 months (Jan - Dec)
+  // - Current year: Jan through current calendar month (liveDate.month)
+  // - Future year: full 12 months (planning view)
+  const isCurrentYear = year === liveDate.year;
+  const yearStatus = year < liveDate.year ? 'completed' : (isCurrentYear ? 'current' : 'upcoming');
+  const ytdCutoffMonth = isCurrentYear ? liveDate.month : 12;
+  const ytdCutoffMonthName = MONTH_NAMES[ytdCutoffMonth - 1];
+
+  let ytdActualSales = 0;
+  let ytdActualMargin = 0;
+  let ytdBudgetSales = 0;
+  let ytdPriorSales = 0;
+  let ytdMonthsWithActuals = 0;
+  let recordedBudgetSales = 0;
+  let recordedPriorSales = 0;
+  let bestMonth = null;
+
+  for (const item of monthsData) {
+    if (item.has_actual) {
+      if (!bestMonth || item.actual_sales > bestMonth.sales) {
+        bestMonth = { month: item.month, month_name: item.month_name, sales: item.actual_sales };
+      }
+    }
+    if (item.month <= ytdCutoffMonth) {
+      ytdBudgetSales += item.budget_sales;
+      ytdPriorSales += item.prior_year_sales;
+      if (item.has_actual) {
+        ytdMonthsWithActuals++;
+        ytdActualSales += item.actual_sales;
+        ytdActualMargin += item.actual_margin || 0;
+        recordedBudgetSales += item.budget_sales;
+        recordedPriorSales += item.prior_year_sales;
+      }
+    }
+  }
+
+  ytdActualSales = Number(ytdActualSales.toFixed(2));
+  ytdActualMargin = Number(ytdActualMargin.toFixed(2));
+  ytdBudgetSales = Number(ytdBudgetSales.toFixed(2));
+  ytdPriorSales = Number(ytdPriorSales.toFixed(2));
+  recordedBudgetSales = Number(recordedBudgetSales.toFixed(2));
+  recordedPriorSales = Number(recordedPriorSales.toFixed(2));
+
+  const ytdActualMarginPct = ytdActualSales > 0 ? Number(((ytdActualMargin / ytdActualSales) * 100).toFixed(2)) : 0;
+  const ytdVarBudget = Number((ytdActualSales - ytdBudgetSales).toFixed(2));
+  const ytdVarBudgetPct = ytdBudgetSales > 0 ? Number(((ytdVarBudget / ytdBudgetSales) * 100).toFixed(2)) : 0;
+  const ytdVarPrior = Number((ytdActualSales - ytdPriorSales).toFixed(2));
+  const ytdVarPriorPct = ytdPriorSales > 0 ? Number(((ytdVarPrior / ytdPriorSales) * 100).toFixed(2)) : 0;
+
+  const recVarBudget = Number((ytdActualSales - recordedBudgetSales).toFixed(2));
+  const recVarBudgetPct = recordedBudgetSales > 0 ? Number(((recVarBudget / recordedBudgetSales) * 100).toFixed(2)) : 0;
+  const recVarPrior = Number((ytdActualSales - recordedPriorSales).toFixed(2));
+  const recVarPriorPct = recordedPriorSales > 0 ? Number(((recVarPrior / recordedPriorSales) * 100).toFixed(2)) : 0;
+
+  const fullYearBudget = Number(cumBudget.toFixed(2));
+  const fullYearPriorSales = Number(cumPriorYear.toFixed(2));
+  const annualTargetAchievedPct = fullYearBudget > 0 ? Number(((ytdActualSales / fullYearBudget) * 100).toFixed(2)) : 0;
+
+  const latestMonthData = latestActualMonth > 0 ? monthsData.find(d => d.month === latestActualMonth) : null;
+
+  return {
+    year,
+    status: yearStatus,
+    is_current_year: isCurrentYear,
+    current_date: liveDate,
+    ytd_cutoff_month: ytdCutoffMonth,
+    ytd_cutoff_month_name: ytdCutoffMonthName,
+    latest_actual_month: latestActualMonth,
+    latest_actual_month_name: latestMonthData ? latestMonthData.month_name : null,
+    months_with_actuals: ytdMonthsWithActuals,
+    best_month: bestMonth,
+    months: monthsData,
+    ytd_summary: {
+      cutoff_month: ytdCutoffMonth,
+      cutoff_month_name: ytdCutoffMonthName,
+      latest_month: latestActualMonth,
+      latest_month_name: latestMonthData ? latestMonthData.month_name : null,
+      months_with_actuals: ytdMonthsWithActuals,
+      ytd_months_count: ytdCutoffMonth,
+      actual_sales: ytdActualSales,
+      actual_margin: ytdActualMargin,
+      actual_margin_pct: ytdActualMarginPct,
+      budget_sales: ytdBudgetSales,
+      prior_year_sales: ytdPriorSales,
+      var_budget: ytdVarBudget,
+      var_budget_pct: ytdVarBudgetPct,
+      var_prior: ytdVarPrior,
+      var_prior_pct: ytdVarPriorPct,
+      recorded_budget_sales: recordedBudgetSales,
+      recorded_prior_sales: recordedPriorSales,
+      recorded_var_budget: recVarBudget,
+      recorded_var_budget_pct: recVarBudgetPct,
+      recorded_var_prior: recVarPrior,
+      recorded_var_prior_pct: recVarPriorPct,
+      full_year_budget: fullYearBudget,
+      full_year_prior_sales: fullYearPriorSales,
+      annual_target_achieved_pct: annualTargetAchievedPct
+    },
+    chart_series: {
+      labels: monthsData.map(d => d.month_name.slice(0, 3)),
+      monthly: {
+        budget: monthsData.map(d => d.budget_sales),
+        actual: monthsData.map(d => d.actual_sales),
+        prior_year: monthsData.map(d => d.prior_year_sales)
+      },
+      ytd: {
+        budget: monthsData.map(d => d.cum_budget_sales),
+        actual: monthsData.map(d => d.cum_actual_sales),
+        prior_year: monthsData.map(d => d.cum_prior_year_sales)
+      }
+    }
+  };
+}
+
 // 1. Health check (Public)
 router.get('/health', async (req, res) => {
   try {
@@ -56,6 +399,7 @@ router.get('/health', async (req, res) => {
       is_postgres: isPg,
       records_in_db: count,
       uptime_seconds: Math.round(process.uptime()),
+      server_date: getLiveCalendarDate(),
       timestamp: new Date().toISOString()
     });
   } catch (err) {
@@ -234,17 +578,37 @@ router.delete('/users/:id', requireAuth, requireAdmin, async (req, res) => {
 
 // ==================== DASHBOARD DATA ROUTES ====================
 
-// 2. Available reporting dates (chronological order)
+// 2. Available reporting dates (chronological order, optionally filtered by year)
 router.get('/dates', requireAuth, async (req, res) => {
   try {
-    const rows = await db('sales_records')
+    const { year } = req.query;
+    let query = db('sales_records')
       .distinct('record_date', 'iso_date')
       .orderBy('iso_date', 'desc');
 
-    const dates = rows.map(r => ({
-      date: r.record_date,
-      iso_date: r.iso_date
-    }));
+    if (year && year !== 'all') {
+      const parsedYear = parseInt(year, 10);
+      if (!isNaN(parsedYear)) {
+        query.where(builder => {
+          builder.where('iso_date', 'like', `${parsedYear}-%`)
+            .orWhere('record_date', 'like', `%/${parsedYear}`)
+            .orWhere('record_date', 'like', `%-${parsedYear}`);
+        });
+      }
+    }
+
+    const rows = await query;
+
+    const dates = rows.map(r => {
+      const ym = extractYearMonth(r.iso_date, r.record_date);
+      return {
+        date: r.record_date,
+        iso_date: r.iso_date,
+        year: ym ? ym.year : null,
+        month: ym ? ym.month : null,
+        month_name: ym ? MONTH_NAMES[ym.month - 1] : null
+      };
+    });
 
     res.json({ dates });
   } catch (err) {
@@ -252,10 +616,50 @@ router.get('/dates', requireAuth, async (req, res) => {
   }
 });
 
-// 2b. Incremental Monthly Trends (MoM performance across all uploaded periods)
+// 2a. Available years across sales records, monthly budgets, and live calendar year
+router.get('/years', requireAuth, async (req, res) => {
+  try {
+    const liveDate = getLiveCalendarDate();
+    const yearSet = new Set([liveDate.year]);
+
+    const budgetYears = await db('monthly_budgets').distinct('year');
+    for (const r of budgetYears) {
+      const y = parseInt(r.year, 10);
+      if (!isNaN(y)) yearSet.add(y);
+    }
+
+    const salesDates = await db('sales_records').distinct('iso_date', 'record_date');
+    for (const r of salesDates) {
+      const ym = extractYearMonth(r.iso_date, r.record_date);
+      if (ym) yearSet.add(ym.year);
+    }
+
+    const batchYears = await db('upload_batches').whereNotNull('reporting_year').distinct('reporting_year');
+    for (const r of batchYears) {
+      const y = parseInt(r.reporting_year, 10);
+      if (!isNaN(y)) yearSet.add(y);
+    }
+
+    const years = Array.from(yearSet).sort((a, b) => b - a);
+    res.json({
+      years,
+      current_year: liveDate.year,
+      current_month: liveDate.month,
+      current_month_name: liveDate.month_name
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 2b. Incremental Monthly Trends (MoM performance across all uploaded periods, optionally filtered by year)
 router.get('/trends', requireAuth, async (req, res) => {
   try {
-    const rows = await db('sales_records')
+    const { year } = req.query;
+    let query = db('sales_records');
+    applyFilters(query, { year });
+
+    const rows = await query
       .select(
         'record_date',
         'iso_date',
@@ -305,21 +709,19 @@ router.get('/trends', requireAuth, async (req, res) => {
 // 3. KPI Scorecards & Overview
 router.get('/kpis', requireAuth, async (req, res) => {
   try {
-    const { date, tosm } = req.query;
+    const { date, year, tosm, subgroup, search } = req.query;
 
     const isAllDates = !date || date === 'all';
     let maxIso = null;
     if (isAllDates) {
       let maxIsoQuery = db('sales_records');
-      if (tosm !== undefined && tosm !== null && tosm !== 'all' && tosm !== '') {
-        maxIsoQuery.where('tosm', parseInt(tosm, 10));
-      }
+      applyFilters(maxIsoQuery, { year, tosm, subgroup, search });
       const maxIsoRes = await maxIsoQuery.max('iso_date as max_iso').first();
       maxIso = maxIsoRes ? maxIsoRes.max_iso : null;
     }
 
     let baseQuery = db('sales_records');
-    applyFilters(baseQuery, { date, tosm });
+    applyFilters(baseQuery, { date, year, tosm, subgroup, search });
 
     const stats = await baseQuery
       .select(
@@ -365,10 +767,14 @@ router.get('/kpis', requireAuth, async (req, res) => {
     const ytdCost = Number(stats.ytd_cost);
     const ytdMargin = Number(stats.ytd_margin);
     const ytdMarginPct = ytdSales > 0 ? Number(((ytdMargin / ytdSales) * 100).toFixed(2)) : 0;
+    const ytdInvoices = Number(stats.ytd_invoices);
+    const ytdCredits = Number(stats.ytd_credits);
+    const ytdTotalTx = ytdInvoices + ytdCredits;
+    const ytdCreditRatePct = ytdTotalTx > 0 ? Number(((ytdCredits / ytdTotalTx) * 100).toFixed(2)) : 0;
 
-    // Split by TOSM (Credit vs Cash)
+    // Split by TOSM (Credit vs Cash) — also filtered by active subgroup/search
     let tosmQuery = db('sales_records');
-    applyFilters(tosmQuery, { date });
+    applyFilters(tosmQuery, { date, year, subgroup, search });
     const tosmSplit = await tosmQuery
       .select(
         'tosm',
@@ -376,16 +782,26 @@ router.get('/kpis', requireAuth, async (req, res) => {
         db.raw('COALESCE(SUM(sales), 0) as sales'),
         db.raw('COALESCE(SUM(margin), 0) as margin'),
         db.raw('COALESCE(SUM(invoice_tx_count), 0) as invoices'),
-        db.raw('COALESCE(SUM(credit_tx_count), 0) as credits')
+        db.raw('COALESCE(SUM(credit_tx_count), 0) as credits'),
+        db.raw('COUNT(DISTINCT subgroup) as category_count')
       )
       .groupBy('tosm', 'tosm_description');
 
     let creditSales = 0;
     let cashSales = 0;
+    let creditCategories = 0;
+    let cashCategories = 0;
     tosmSplit.forEach(item => {
       const s = Number(item.sales);
-      if (item.tosm === 0) creditSales += s;
-      if (item.tosm === 1) cashSales += s;
+      const c = Number(item.category_count || 0);
+      if (item.tosm === 0) {
+        creditSales += s;
+        creditCategories = Math.max(creditCategories, c);
+      }
+      if (item.tosm === 1) {
+        cashSales += s;
+        cashCategories = Math.max(cashCategories, c);
+      }
     });
 
     res.json({
@@ -401,6 +817,8 @@ router.get('/kpis', requireAuth, async (req, res) => {
         credit_rate_pct: creditRatePct,
         credit_sales: Number(creditSales.toFixed(2)),
         cash_sales: Number(cashSales.toFixed(2)),
+        credit_categories_count: creditCategories,
+        cash_categories_count: cashCategories,
         credit_share_pct: (creditSales + cashSales) > 0 ? Number(((creditSales / (creditSales + cashSales)) * 100).toFixed(1)) : 0,
         cash_share_pct: (creditSales + cashSales) > 0 ? Number(((cashSales / (creditSales + cashSales)) * 100).toFixed(1)) : 0
       },
@@ -410,10 +828,38 @@ router.get('/kpis', requireAuth, async (req, res) => {
         margin: ytdMargin,
         margin_pct: ytdMarginPct,
         quantity: Number(stats.ytd_quantity),
-        invoices: Number(stats.ytd_invoices),
-        credits: Number(stats.ytd_credits)
+        invoices: ytdInvoices,
+        credits: ytdCredits,
+        total_transactions: ytdTotalTx,
+        credit_rate_pct: ytdCreditRatePct
       },
       record_count: Number(stats.record_count)
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 4a. Unfiltered catalog of available SubGroups for toolbar selector
+router.get('/subgroup-options', requireAuth, async (req, res) => {
+  try {
+    const { date, year, tosm } = req.query;
+    let query = db('sales_records');
+    applyFilters(query, { date, year, tosm });
+
+    const rows = await query
+      .select(
+        'subgroup',
+        db.raw('MAX(subgroup_description) as subgroup_description')
+      )
+      .groupBy('subgroup')
+      .orderBy('subgroup', 'asc');
+
+    res.json({
+      subgroups: rows.map(r => ({
+        subgroup: r.subgroup,
+        subgroup_description: r.subgroup_description || r.subgroup
+      }))
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -423,21 +869,19 @@ router.get('/kpis', requireAuth, async (req, res) => {
 // 4. Subgroup performance breakdown
 router.get('/subgroups', requireAuth, async (req, res) => {
   try {
-    const { date, tosm, sortBy = 'sales', order = 'desc' } = req.query;
+    const { date, year, tosm, subgroup, search, sortBy = 'sales', order = 'desc' } = req.query;
 
     const isAllDates = !date || date === 'all';
     let maxIso = null;
     if (isAllDates) {
       let maxIsoQuery = db('sales_records');
-      if (tosm !== undefined && tosm !== null && tosm !== 'all' && tosm !== '') {
-        maxIsoQuery.where('tosm', parseInt(tosm, 10));
-      }
+      applyFilters(maxIsoQuery, { year, tosm, subgroup, search });
       const maxIsoRes = await maxIsoQuery.max('iso_date as max_iso').first();
       maxIso = maxIsoRes ? maxIsoRes.max_iso : null;
     }
 
     let query = db('sales_records');
-    applyFilters(query, { date, tosm });
+    applyFilters(query, { date, year, tosm, subgroup, search });
 
     const rows = await query
       .select(
@@ -525,17 +969,19 @@ router.get('/subgroups', requireAuth, async (req, res) => {
 // 5. TOSM Breakdown (Channel)
 router.get('/tosm', requireAuth, async (req, res) => {
   try {
-    const { date } = req.query;
+    const { date, year } = req.query;
 
     const isAllDates = !date || date === 'all';
     let maxIso = null;
     if (isAllDates) {
-      const maxIsoRes = await db('sales_records').max('iso_date as max_iso').first();
+      let maxIsoQuery = db('sales_records');
+      applyFilters(maxIsoQuery, { year });
+      const maxIsoRes = await maxIsoQuery.max('iso_date as max_iso').first();
       maxIso = maxIsoRes ? maxIsoRes.max_iso : null;
     }
 
     let query = db('sales_records');
-    applyFilters(query, { date });
+    applyFilters(query, { date, year });
 
     const rows = await query
       .select(
@@ -588,6 +1034,7 @@ router.get('/records', requireAuth, async (req, res) => {
   try {
     const {
       date,
+      year,
       tosm,
       subgroup,
       search,
@@ -602,12 +1049,12 @@ router.get('/records', requireAuth, async (req, res) => {
     const offset = (pageNum - 1) * pageLimit;
 
     let countQuery = db('sales_records');
-    applyFilters(countQuery, { date, tosm, subgroup, search });
+    applyFilters(countQuery, { date, year, tosm, subgroup, search });
     const countRes = await countQuery.count('* as count').first();
     const totalCount = parseInt(countRes ? (countRes.count || countRes['count(*)']) : 0, 10);
 
     let query = db('sales_records');
-    applyFilters(query, { date, tosm, subgroup, search });
+    applyFilters(query, { date, year, tosm, subgroup, search });
 
     // Allowed sort columns
     const allowedSort = [
@@ -637,7 +1084,7 @@ router.get('/records', requireAuth, async (req, res) => {
   }
 });
 
-// 7. CSV / TSV Upload endpoint (Admin Only)
+// 7. CSV / TSV Upload endpoint (Admin Only) — with automatic Year & Month recognition
 router.post('/upload', requireAuth, requireAdmin, upload.single('file'), async (req, res) => {
   try {
     let content = '';
@@ -654,46 +1101,128 @@ router.post('/upload', requireAuth, requireAdmin, upload.single('file'), async (
     }
 
     const rows = parseRoofingCsv(content);
-    const totalSales = rows.reduce((acc, r) => acc + r.sales, 0);
-    const reportingDate = rows[0]?.record_date || 'N/A';
-
-    // Automatically replace existing batch for this reporting period (prevents duplicate doubling)
     const shouldOverwrite = req.body.overwrite_period === undefined || req.body.overwrite_period === true || req.body.overwrite_period === 'true';
-    if (shouldOverwrite && reportingDate && reportingDate !== 'N/A') {
-      const oldBatches = await db('upload_batches').where('reporting_date', reportingDate).select('id');
-      const oldBatchIds = oldBatches.map(b => b.id);
-      if (oldBatchIds.length > 0) {
-        await db('sales_records').whereIn('batch_id', oldBatchIds).del();
-        await db('upload_batches').whereIn('id', oldBatchIds).del();
-        console.log(`[UPLOAD] Cleaned up ${oldBatchIds.length} existing batch(es) for period ${reportingDate}`);
+
+    // Group rows by distinct reporting period (iso_date / record_date) so single-month and multi-month files are both handled cleanly
+    const periodGroups = new Map();
+    for (const r of rows) {
+      const ym = extractYearMonth(r.iso_date, r.record_date);
+      const groupKey = r.iso_date || r.record_date || 'N/A';
+      if (!periodGroups.has(groupKey)) {
+        periodGroups.set(groupKey, {
+          record_date: r.record_date || 'N/A',
+          iso_date: r.iso_date || null,
+          year: ym ? ym.year : null,
+          month: ym ? ym.month : null,
+          rows: []
+        });
       }
+      periodGroups.get(groupKey).rows.push(r);
     }
 
-    // Insert into upload_batches
-    const [batchId] = await db('upload_batches').insert({
-      filename,
-      row_count: rows.length,
-      total_sales: Number(totalSales.toFixed(2)),
-      reporting_date: reportingDate,
-      notes: req.body.notes || `Uploaded ${rows.length} rows via dashboard`
-    }).returning('id');
+    const createdBatchIds = [];
+    const detectedPeriods = [];
+    let grandTotalSales = 0;
+    let totalInserted = 0;
 
-    const resolvedBatchId = typeof batchId === 'object' ? batchId.id : batchId;
+    for (const group of periodGroups.values()) {
+      const groupSales = group.rows.reduce((acc, r) => acc + r.sales, 0);
+      grandTotalSales += groupSales;
 
-    const recordsToInsert = rows.map(r => ({
-      ...r,
-      batch_id: resolvedBatchId
-    }));
+      // Ensure 12-month budget scaffold exists for any recognized year
+      if (group.year) {
+        await ensureYearBudgets(group.year);
+      }
 
-    await db('sales_records').insert(recordsToInsert);
+      // Replace existing batch(es) for this reporting date/period to prevent duplicate doubling
+      if (shouldOverwrite && group.record_date && group.record_date !== 'N/A') {
+        const oldBatches = await db('upload_batches')
+          .where(builder => {
+            builder.where('reporting_date', group.record_date);
+            if (group.year && group.month) {
+              builder.orWhere(sub => {
+                sub.where('reporting_year', group.year).andWhere('reporting_month', group.month);
+              });
+            }
+          })
+          .select('id');
+
+        const oldBatchIds = oldBatches.map(b => b.id);
+        if (oldBatchIds.length > 0) {
+          await db('sales_records').whereIn('batch_id', oldBatchIds).del();
+          await db('upload_batches').whereIn('id', oldBatchIds).del();
+          console.log(`[UPLOAD] Replaced ${oldBatchIds.length} existing batch(es) for period ${group.record_date}`);
+        }
+
+        // Also clear any manual actual_sales override for this (year, month) so the newly uploaded CSV actuals take effect immediately
+        if (group.year && group.month) {
+          await db('monthly_budgets')
+            .where({ year: group.year, month: group.month })
+            .update({
+              actual_sales: null,
+              actual_margin: null,
+              actual_margin_pct: null,
+              updated_at: db.fn.now()
+            });
+        }
+      }
+
+      // Insert into upload_batches with recognized reporting_year and reporting_month
+      const [batchId] = await db('upload_batches').insert({
+        filename,
+        row_count: group.rows.length,
+        total_sales: Number(groupSales.toFixed(2)),
+        reporting_date: group.record_date,
+        reporting_year: group.year,
+        reporting_month: group.month,
+        notes: req.body.notes || `Uploaded ${group.rows.length} rows via dashboard`
+      }).returning('id');
+
+      const resolvedBatchId = typeof batchId === 'object' ? batchId.id : batchId;
+      createdBatchIds.push(resolvedBatchId);
+
+      const recordsToInsert = group.rows.map(r => ({
+        ...r,
+        batch_id: resolvedBatchId
+      }));
+
+      await db('sales_records').insert(recordsToInsert);
+      totalInserted += recordsToInsert.length;
+
+      detectedPeriods.push({
+        batch_id: resolvedBatchId,
+        record_date: group.record_date,
+        iso_date: group.iso_date,
+        year: group.year,
+        month: group.month,
+        month_name: group.month ? MONTH_NAMES[group.month - 1] : null,
+        row_count: group.rows.length,
+        total_sales: Number(groupSales.toFixed(2))
+      });
+    }
+
+    // Primary period = most recent detected period in the file
+    detectedPeriods.sort((a, b) => (b.iso_date || '').localeCompare(a.iso_date || ''));
+    const primaryPeriod = detectedPeriods[0] || {
+      batch_id: createdBatchIds[0],
+      record_date: 'N/A',
+      year: null,
+      month: null,
+      month_name: null
+    };
 
     res.json({
       success: true,
-      batch_id: resolvedBatchId,
+      batch_id: primaryPeriod.batch_id,
+      batch_ids: createdBatchIds,
       filename,
-      rows_inserted: recordsToInsert.length,
-      total_sales: Number(totalSales.toFixed(2)),
-      reporting_date: reportingDate
+      rows_inserted: totalInserted,
+      total_sales: Number(grandTotalSales.toFixed(2)),
+      reporting_date: primaryPeriod.record_date,
+      detected_year: primaryPeriod.year,
+      detected_month: primaryPeriod.month,
+      detected_month_name: primaryPeriod.month_name,
+      detected_periods: detectedPeriods
     });
   } catch (err) {
     console.error('[UPLOAD ERROR]', err);
@@ -757,9 +1286,9 @@ router.post('/seed', requireAuth, requireAdmin, async (req, res) => {
 // 9. Export filtered data to CSV
 router.get('/export', requireAuth, async (req, res) => {
   try {
-    const { date, tosm, subgroup, search } = req.query;
+    const { date, year, tosm, subgroup, search } = req.query;
     let query = db('sales_records');
-    applyFilters(query, { date, tosm, subgroup, search });
+    applyFilters(query, { date, year, tosm, subgroup, search });
     const records = await query.orderBy('sales', 'desc');
 
     const headers = [
@@ -808,227 +1337,135 @@ router.get('/export', requireAuth, async (req, res) => {
 // 10. Batches history
 router.get('/batches', requireAuth, async (req, res) => {
   try {
-    const batches = await db('upload_batches').orderBy('id', 'desc').limit(20);
+    const batches = await db('upload_batches').orderBy('id', 'desc').limit(100);
     res.json({ batches });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// 11. Monthly Report: Actual vs Budget vs Prior Year with MoM Variance
+// 11. Monthly Report: Actual vs Budget vs Prior Year with Full YTD & Smart Prior-Year Linkage
 router.get('/monthly-report', requireAuth, async (req, res) => {
   try {
-    const year = parseInt(req.query.year, 10) || 2026;
+    const liveDate = getLiveCalendarDate();
+    const parsedYear = parseInt(req.query.year, 10);
+    const year = !isNaN(parsedYear) && parsedYear >= 2000 && parsedYear <= 2100
+      ? parsedYear
+      : liveDate.year;
 
-    // 1. Get all monthly budgets for the year
-    let budgets = await db('monthly_budgets')
-      .where('year', year)
-      .orderBy('month', 'asc');
+    // Ensure all 12 monthly budget slots exist for the requested year
+    await ensureYearBudgets(year);
 
-    if (budgets.length === 0) {
-      const { seedMonthlyBudgets } = require('../services/seeder');
-      await seedMonthlyBudgets(false);
-      budgets = await db('monthly_budgets')
-        .where('year', year)
-        .orderBy('month', 'asc');
-    }
+    const [budgets, prevBudgets, salesByYearMonth] = await Promise.all([
+      db('monthly_budgets').where('year', year).orderBy('month', 'asc'),
+      db('monthly_budgets').where('year', year - 1).orderBy('month', 'asc'),
+      getSalesActualsByYearMonth([year, year - 1])
+    ]);
 
-    // 2. Aggregate actuals from sales_records
-    const actualRecords = await db('sales_records').select(
-      'record_date',
-      'iso_date',
-      'sales',
-      'cost',
-      'margin',
-      'ytd_sales',
-      'ytd_cost',
-      'ytd_margin'
-    );
-
-    // Group actuals by month (1 - 12)
-    const actualsByMonth = {};
-    for (const r of actualRecords) {
-      let m = null;
-      if (r.iso_date && r.iso_date.length >= 7) {
-        const parts = r.iso_date.split('-');
-        if (parseInt(parts[0], 10) === year) {
-          m = parseInt(parts[1], 10);
-        }
-      } else if (r.record_date && r.record_date.includes('/')) {
-        const parts = r.record_date.split('/');
-        if (parseInt(parts[2], 10) === year) {
-          m = parseInt(parts[1], 10);
-        }
-      }
-
-      if (m && m >= 1 && m <= 12) {
-        if (!actualsByMonth[m]) {
-          actualsByMonth[m] = { sales: 0, cost: 0, margin: 0, ytd_sales: 0, ytd_cost: 0, ytd_margin: 0 };
-        }
-        actualsByMonth[m].sales += Number(r.sales || 0);
-        actualsByMonth[m].cost += Number(r.cost || 0);
-        actualsByMonth[m].margin += Number(r.margin || 0);
-        actualsByMonth[m].ytd_sales += Number(r.ytd_sales || 0);
-        actualsByMonth[m].ytd_cost += Number(r.ytd_cost || 0);
-        actualsByMonth[m].ytd_margin += Number(r.ytd_margin || 0);
-      }
-    }
-
-    // 3. Build 12-month comparison table & cumulative lines
-    let cumBudget = 0;
-    let cumPriorYear = 0;
-    let latestActualMonth = 0;
-
-    const monthsData = budgets.map(b => {
-      const m = b.month;
-      const act = actualsByMonth[m];
-
-      // Determine actual sales: manual input takes precedence if explicitly provided, otherwise CSV aggregate
-      let actualSales = null;
-      let actualMargin = null;
-      let actualMarginPct = null;
-      let hasActual = false;
-
-      if (b.actual_sales !== null && b.actual_sales !== undefined && b.actual_sales !== '') {
-        hasActual = true;
-        actualSales = Number(Number(b.actual_sales).toFixed(2));
-        actualMarginPct = b.actual_margin_pct !== null && b.actual_margin_pct !== undefined && b.actual_margin_pct !== ''
-          ? Number(b.actual_margin_pct)
-          : (b.budget_margin_pct ? Number(b.budget_margin_pct) : 26.0);
-        actualMargin = b.actual_margin !== null && b.actual_margin !== undefined && b.actual_margin !== ''
-          ? Number(Number(b.actual_margin).toFixed(2))
-          : Number((actualSales * (actualMarginPct / 100)).toFixed(2));
-      } else if (act) {
-        hasActual = true;
-        actualSales = Number(act.sales.toFixed(2));
-        actualMargin = Number(act.margin.toFixed(2));
-        actualMarginPct = actualSales > 0 ? Number(((actualMargin / actualSales) * 100).toFixed(2)) : 0;
-      }
-
-      const budgetSales = Number(b.budget_sales || 0);
-      const budgetMargin = Number(b.budget_margin || 0);
-      const budgetMarginPct = Number(b.budget_margin_pct || (budgetSales > 0 ? ((budgetMargin / budgetSales) * 100).toFixed(2) : 0));
-
-      const priorSales = Number(b.prior_year_sales || 0);
-      const priorMargin = Number(b.prior_year_margin || 0);
-      const priorMarginPct = Number(b.prior_year_margin_pct || (priorSales > 0 ? ((priorMargin / priorSales) * 100).toFixed(2) : 0));
-
-      // Variances vs Budget
-      const varBudgetSales = hasActual ? Number((actualSales - budgetSales).toFixed(2)) : null;
-      const varBudgetPct = hasActual && budgetSales > 0 ? Number(((varBudgetSales / budgetSales) * 100).toFixed(2)) : null;
-      const isUpBudget = hasActual ? actualSales >= budgetSales : null;
-
-      // Variances vs Last Year
-      const varPriorSales = hasActual ? Number((actualSales - priorSales).toFixed(2)) : null;
-      const varPriorPct = hasActual && priorSales > 0 ? Number(((varPriorSales / priorSales) * 100).toFixed(2)) : null;
-      const isUpPrior = hasActual ? actualSales >= priorSales : null;
-
-      // Margin Variances
-      const varBudgetMargin = hasActual ? Number((actualMargin - budgetMargin).toFixed(2)) : null;
-      const varBudgetMarginPct = hasActual ? Number((actualMarginPct - budgetMarginPct).toFixed(2)) : null;
-
-      cumBudget += budgetSales;
-      cumPriorYear += priorSales;
-      if (hasActual) {
-        latestActualMonth = Math.max(latestActualMonth, m);
-      }
-
-      return {
-        month: m,
-        month_name: b.month_name,
-        has_actual: hasActual,
-        actual_sales: actualSales,
-        actual_margin: actualMargin,
-        actual_margin_pct: actualMarginPct,
-        budget_sales: budgetSales,
-        budget_margin: budgetMargin,
-        budget_margin_pct: budgetMarginPct,
-        prior_year_sales: priorSales,
-        prior_year_margin: priorMargin,
-        prior_year_margin_pct: priorMarginPct,
-        var_budget_sales: varBudgetSales,
-        var_budget_pct: varBudgetPct,
-        is_up_budget: isUpBudget,
-        var_prior_sales: varPriorSales,
-        var_prior_pct: varPriorPct,
-        is_up_prior: isUpPrior,
-        var_budget_margin: varBudgetMargin,
-        var_budget_margin_pct: varBudgetMarginPct,
-        cum_actual_sales: null, // Will calculate running sum below
-        cum_budget_sales: Number(cumBudget.toFixed(2)),
-        cum_prior_year_sales: Number(cumPriorYear.toFixed(2))
-      };
-    });
-
-    // Calculate running cumulative actuals across completed months (Option B: strictly sum recorded months)
-    let runningCumActual = 0;
-    for (const item of monthsData) {
-      if (item.has_actual) {
-        runningCumActual += item.actual_sales;
-        item.cum_actual_sales = Number(runningCumActual.toFixed(2));
-      } else {
-        item.cum_actual_sales = null;
-      }
-    }
-
-    // YTD Summary benchmarks (up to the latest month with live actuals)
-    const latestMonthData = monthsData.find(d => d.month === latestActualMonth);
-    const ytdActualSales = latestMonthData ? (latestMonthData.cum_actual_sales || 0) : 0;
-    const ytdBudgetSales = latestMonthData ? (latestMonthData.cum_budget_sales || 0) : 0;
-    const ytdPriorSales = latestMonthData ? (latestMonthData.cum_prior_year_sales || 0) : 0;
-    const ytdVarBudget = Number((ytdActualSales - ytdBudgetSales).toFixed(2));
-    const ytdVarBudgetPct = ytdBudgetSales > 0 ? Number(((ytdVarBudget / ytdBudgetSales) * 100).toFixed(2)) : 0;
-    const ytdVarPrior = Number((ytdActualSales - ytdPriorSales).toFixed(2));
-    const ytdVarPriorPct = ytdPriorSales > 0 ? Number(((ytdVarPrior / ytdPriorSales) * 100).toFixed(2)) : 0;
-
-    // 4. Line Chart Series (Simple line chart for Budget, YTD / Actual, and Last Year)
-    const chartLabels = monthsData.map(d => d.month_name.slice(0, 3));
-    const chartBudgetMonthly = monthsData.map(d => d.budget_sales);
-    const chartPriorYearMonthly = monthsData.map(d => d.prior_year_sales);
-    const chartActualMonthly = monthsData.map(d => d.actual_sales);
-
-    const chartBudgetYtd = monthsData.map(d => d.cum_budget_sales);
-    const chartPriorYearYtd = monthsData.map(d => d.cum_prior_year_sales);
-    const chartActualYtd = monthsData.map(d => d.cum_actual_sales);
-
-    res.json({
-      year,
-      latest_actual_month: latestActualMonth,
-      months: monthsData,
-      ytd_summary: {
-        latest_month: latestActualMonth,
-        latest_month_name: latestMonthData ? latestMonthData.month_name : 'August',
-        actual_sales: ytdActualSales,
-        budget_sales: ytdBudgetSales,
-        prior_year_sales: ytdPriorSales,
-        var_budget: ytdVarBudget,
-        var_budget_pct: ytdVarBudgetPct,
-        var_prior: ytdVarPrior,
-        var_prior_pct: ytdVarPriorPct,
-        full_year_budget: Number(cumBudget.toFixed(2)),
-        full_year_prior_sales: Number(cumPriorYear.toFixed(2))
-      },
-      chart_series: {
-        labels: chartLabels,
-        monthly: {
-          budget: chartBudgetMonthly,
-          actual: chartActualMonthly,
-          prior_year: chartPriorYearMonthly
-        },
-        ytd: {
-          budget: chartBudgetYtd,
-          actual: chartActualYtd,
-          prior_year: chartPriorYearYtd
-        }
-      }
-    });
+    const report = buildYearReport(year, liveDate, budgets, prevBudgets, salesByYearMonth);
+    res.json(report);
   } catch (err) {
     console.error('[MONTHLY REPORT ERROR]', err);
     res.status(500).json({ error: err.message });
   }
 });
 
-// 12. Update / Input Budget, Actual Sales and Last Year Figures for a Specific Month
+// 11b. Yearly Performance History: Multi-Year Annual Comparison & YoY Growth
+router.get('/yearly-history', requireAuth, async (req, res) => {
+  try {
+    const liveDate = getLiveCalendarDate();
+    await ensureYearBudgets(liveDate.year);
+
+    const [allBudgets, salesByYearMonth] = await Promise.all([
+      db('monthly_budgets').select('*').orderBy(['year', 'month']),
+      getSalesActualsByYearMonth(null)
+    ]);
+
+    const budgetsByYear = {};
+    const yearSet = new Set([liveDate.year]);
+
+    for (const b of allBudgets) {
+      const y = Number(b.year);
+      yearSet.add(y);
+      if (!budgetsByYear[y]) budgetsByYear[y] = [];
+      budgetsByYear[y].push(b);
+    }
+
+    for (const yKey of Object.keys(salesByYearMonth)) {
+      yearSet.add(Number(yKey));
+    }
+
+    const sortedYears = Array.from(yearSet).sort((a, b) => b - a);
+    const historyRows = [];
+    let bestYear = null;
+    let cumulativeSales = 0;
+
+    for (const y of sortedYears) {
+      const report = buildYearReport(
+        y,
+        liveDate,
+        budgetsByYear[y] || [],
+        budgetsByYear[y - 1] || [],
+        salesByYearMonth
+      );
+
+      const ytd = report.ytd_summary;
+      cumulativeSales += ytd.actual_sales;
+
+      if (ytd.actual_sales > 0 && (!bestYear || ytd.actual_sales > bestYear.actual_sales)) {
+        bestYear = {
+          year: y,
+          actual_sales: ytd.actual_sales,
+          months_with_actuals: ytd.months_with_actuals,
+          var_budget_pct: ytd.var_budget_pct
+        };
+      }
+
+      historyRows.push({
+        year: y,
+        status: report.status,
+        is_current_year: report.is_current_year,
+        ytd_cutoff_month: report.ytd_cutoff_month,
+        ytd_cutoff_month_name: report.ytd_cutoff_month_name,
+        months_with_actuals: ytd.months_with_actuals,
+        latest_actual_month: report.latest_actual_month,
+        latest_actual_month_name: report.latest_actual_month_name,
+        actual_sales: ytd.actual_sales,
+        actual_margin: ytd.actual_margin,
+        actual_margin_pct: ytd.actual_margin_pct,
+        ytd_budget_sales: ytd.budget_sales,
+        full_year_budget_sales: ytd.full_year_budget,
+        recorded_budget_sales: ytd.recorded_budget_sales,
+        var_budget_sales: ytd.var_budget,
+        var_budget_pct: ytd.var_budget_pct,
+        is_up_budget: ytd.actual_sales >= ytd.budget_sales,
+        recorded_var_budget_sales: ytd.recorded_var_budget,
+        recorded_var_budget_pct: ytd.recorded_var_budget_pct,
+        prior_year_sales: ytd.prior_year_sales,
+        var_prior_sales: ytd.var_prior,
+        var_prior_pct: ytd.var_prior_pct,
+        is_up_prior: ytd.actual_sales >= ytd.prior_year_sales,
+        annual_target_achieved_pct: ytd.annual_target_achieved_pct,
+        best_month: report.best_month
+      });
+    }
+
+    res.json({
+      current_date: liveDate,
+      years: historyRows,
+      summary: {
+        tracked_years: historyRows.length,
+        best_year: bestYear,
+        cumulative_sales: Number(cumulativeSales.toFixed(2))
+      }
+    });
+  } catch (err) {
+    console.error('[YEARLY HISTORY ERROR]', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 12. Update / Input Budget, Actual Sales and Last Year Figures for a Specific Month & Year
 router.put('/monthly-budgets/:month', requireAuth, requireAdmin, async (req, res) => {
   try {
     const month = parseInt(req.params.month, 10);
@@ -1036,7 +1473,12 @@ router.put('/monthly-budgets/:month', requireAuth, requireAdmin, async (req, res
       return res.status(400).json({ error: 'Month must be an integer between 1 and 12.' });
     }
 
-    const year = parseInt(req.body.year, 10) || 2026;
+    const parsedYear = parseInt(req.body.year, 10);
+    const year = !isNaN(parsedYear) && parsedYear >= 2000 && parsedYear <= 2100
+      ? parsedYear
+      : getLiveCalendarDate().year;
+
+    await ensureYearBudgets(year);
     const existing = await db('monthly_budgets').where({ year, month }).first();
 
     // Budget figures
@@ -1092,7 +1534,6 @@ router.put('/monthly-budgets/:month', requireAuth, requireAdmin, async (req, res
     if (existing) {
       await db('monthly_budgets').where({ year, month }).update(updatePayload);
     } else {
-      const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
       await db('monthly_budgets').insert({
         year,
         month,

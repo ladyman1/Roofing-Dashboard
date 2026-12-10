@@ -52,6 +52,10 @@
                 <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 animate-pulse"></span>
                 <span id="dbName">SQLite</span>
               </span>
+              <span id="liveDateBadge" class="hidden sm:inline-flex items-center gap-1.5 text-xs px-2 py-0.5 rounded-full bg-sky-50 dark:bg-sky-950 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800/60 font-medium" title="Live calendar date tracked automatically">
+                <i class="fa-regular fa-calendar text-[11px]"></i>
+                <span id="liveDateText">—</span>
+              </span>
             </div>
             <p class="text-xs text-slate-500 dark:text-slate-400">Monthly Incremental Sales, Margin & Budget Performance</p>
           </div>
@@ -109,14 +113,18 @@
 
   <!-- Screen Navigation Tabs Bar -->
   <nav class="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center space-x-2">
-      <button id="tabNavOverview" class="py-3 px-4 text-xs font-bold border-b-2 border-sky-600 text-sky-600 dark:text-sky-400 dark:border-sky-400 flex items-center gap-2 transition-all">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center space-x-2 overflow-x-auto">
+      <button id="tabNavOverview" class="py-3 px-4 text-xs font-bold border-b-2 border-sky-600 text-sky-600 dark:text-sky-400 dark:border-sky-400 flex items-center gap-2 transition-all whitespace-nowrap cursor-pointer">
         <i class="fa-solid fa-table-cells-large"></i>
         Department Matrix & Categories
       </button>
-      <button id="tabNavMonthly" class="py-3 px-4 text-xs font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 border-b-2 border-transparent flex items-center gap-2 transition-all">
+      <button id="tabNavMonthly" class="py-3 px-4 text-xs font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 border-b-2 border-transparent flex items-center gap-2 transition-all whitespace-nowrap cursor-pointer">
         <i class="fa-solid fa-calendar-check"></i>
         Monthly Budget vs Actual vs Prior Year
+      </button>
+      <button id="tabNavHistory" class="py-3 px-4 text-xs font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 border-b-2 border-transparent flex items-center gap-2 transition-all whitespace-nowrap cursor-pointer">
+        <i class="fa-solid fa-chart-area"></i>
+        Yearly Performance History
       </button>
     </div>
   </nav>
@@ -128,14 +136,21 @@
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div class="flex flex-wrap items-center justify-between gap-4">
           
-          <!-- Left Filters: Period & Channel -->
+          <!-- Left Filters: Year, Period & Channel -->
           <div class="flex flex-wrap items-center gap-3">
+            <!-- Year Selector -->
+            <div class="flex items-center gap-2">
+              <label for="overviewFilterYear" class="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider">Year:</label>
+              <select id="overviewFilterYear" class="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500 cursor-pointer shadow-xs">
+                <!-- Populated dynamically via JS -->
+              </select>
+            </div>
+
             <!-- Period Selector -->
             <div class="flex items-center gap-2">
               <label for="filterDate" class="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider">Period:</label>
               <select id="filterDate" class="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-1.5 text-xs text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500 cursor-pointer shadow-xs">
-                <option value="all">All Uploaded Periods (Cumulative)</option>
-                <option value="31/08/2026" selected>August 2026 (31/08/2026)</option>
+                <option value="all">Full YTD (All Uploaded Months)</option>
               </select>
             </div>
 
@@ -149,10 +164,18 @@
               </select>
             </div>
 
+            <!-- SubGroup Filter -->
+            <div class="flex items-center gap-2">
+              <label for="filterSubgroup" class="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider">SubGroup:</label>
+              <select id="filterSubgroup" class="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-1.5 text-xs text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500 cursor-pointer shadow-xs max-w-[220px]">
+                <option value="all">All SubGroups</option>
+              </select>
+            </div>
+
             <!-- SubGroup Quick Search -->
             <div class="relative">
               <i class="fa-solid fa-magnifying-glass absolute left-2.5 top-2 text-slate-400 dark:text-slate-500 text-xs"></i>
-              <input type="text" id="filterSearch" placeholder="Search category / code..." class="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md pl-7 pr-3 py-1.5 text-xs text-slate-800 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500 w-44 sm:w-56 shadow-xs">
+              <input type="text" id="filterSearch" placeholder="Search category / code..." class="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md pl-7 pr-3 py-1.5 text-xs text-slate-800 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500 w-44 sm:w-52 shadow-xs">
             </div>
           </div>
 
@@ -160,11 +183,11 @@
           <div class="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
             <span class="inline-flex items-center gap-1.5">
               <span class="w-2 h-2 rounded-full bg-sky-500"></span>
-              Lines Ingested: <strong id="kpiRecordCount" class="text-slate-800 dark:text-white">20</strong>
+              Lines Ingested: <strong id="kpiRecordCount" class="text-slate-800 dark:text-white">—</strong>
             </span>
             <span class="text-slate-300 dark:text-slate-600">|</span>
             <span class="inline-flex items-center gap-1.5">
-              Credit Share: <strong id="kpiCreditShare" class="text-sky-600 dark:text-sky-300 font-semibold">93.6%</strong>
+              Credit Share: <strong id="kpiCreditShare" class="text-sky-600 dark:text-sky-300 font-semibold">—</strong>
             </span>
           </div>
         </div>
@@ -173,6 +196,18 @@
 
     <!-- Main Content Area -->
     <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+
+      <!-- Active SubGroup / Category Filter Banner -->
+      <div id="activeSubgroupBanner" class="hidden bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div class="flex items-center gap-2 text-sky-800 dark:text-sky-200">
+          <i class="fa-solid fa-filter text-sky-600 dark:text-sky-400"></i>
+          <span>Showing filtered metrics for: <strong id="activeSubgroupLabel" class="font-bold text-sky-900 dark:text-white"></strong></span>
+        </div>
+        <button id="btnClearSubgroupFilter" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white dark:bg-slate-900 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-sky-700 dark:text-sky-300 font-semibold border border-sky-200 dark:border-sky-700 transition-colors cursor-pointer">
+          <i class="fa-solid fa-xmark"></i>
+          Clear Filter (Show All SubGroups)
+        </button>
+      </div>
 
       <!-- KPI Scorecards Grid -->
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -228,18 +263,24 @@
         <!-- Card 4: Transactions & Return Rate -->
         <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-xs relative overflow-hidden group hover:border-slate-300 dark:hover:border-slate-700 transition-all">
           <div class="flex items-center justify-between mb-2">
-            <span class="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Invoices & Returns</span>
+            <span class="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider" id="lblCardInvoices">Monthly Invoices & Returns</span>
             <div class="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center text-sm">
               <i class="fa-solid fa-receipt"></i>
             </div>
           </div>
-          <div class="flex items-baseline justify-between">
-            <div class="text-2xl font-black text-slate-900 dark:text-white tracking-tight" id="cardInvoices">2,499</div>
-            <span class="text-xs px-2 py-0.5 rounded bg-rose-50 dark:bg-rose-950/80 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800/60 font-semibold" id="cardCredits">82 Credits</span>
+          <div class="flex items-baseline justify-between gap-2">
+            <div class="text-2xl font-black text-slate-900 dark:text-white tracking-tight" id="cardInvoices">—</div>
+            <span class="text-xs px-2 py-0.5 rounded bg-rose-50 dark:bg-rose-950/80 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800/60 font-semibold" id="cardCredits">—</span>
           </div>
-          <div class="mt-2 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <span>Credit Return Rate:</span>
-            <span id="cardCreditRate" class="font-semibold text-rose-600 dark:text-rose-300">3.18%</span>
+          <div class="mt-2 space-y-1 text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <div class="flex items-center justify-between">
+              <span id="lblCardYtdInvoices">YTD Invoices (Yearly):</span>
+              <span id="cardYtdInvoices" class="font-bold text-indigo-600 dark:text-indigo-400">—</span>
+            </div>
+            <div class="flex items-center justify-between">
+              <span>Credit Return Rate:</span>
+              <span id="cardCreditRate" class="font-semibold text-rose-600 dark:text-rose-300">—</span>
+            </div>
           </div>
         </div>
 
@@ -314,7 +355,7 @@
               </h2>
               <p class="text-xs text-slate-500 dark:text-slate-400">Comparison of total revenue vs gross margin across roofing sub-groups</p>
             </div>
-            <span class="text-xs px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 font-medium" id="chartPeriodLabel">August 2026</span>
+            <span class="text-xs px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 font-medium" id="chartPeriodLabel">Loading...</span>
           </div>
           <div class="relative h-80">
             <canvas id="chartRevenueMargin"></canvas>
@@ -341,13 +382,13 @@
           <div class="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-2 text-center text-xs">
             <div class="bg-slate-50 dark:bg-slate-950 p-2 rounded-lg border border-slate-200 dark:border-slate-800">
               <div class="text-slate-500 dark:text-slate-400 text-[10px] uppercase font-bold">Credit Sales</div>
-              <div class="font-bold text-sky-600 dark:text-sky-400 mt-0.5" id="miniCreditSales">£190.4k</div>
-              <div class="text-[10px] text-slate-400">17 Categories</div>
+              <div class="font-bold text-sky-600 dark:text-sky-400 mt-0.5" id="miniCreditSales">—</div>
+              <div class="text-[10px] text-slate-400" id="miniCreditCategories">—</div>
             </div>
             <div class="bg-slate-50 dark:bg-slate-950 p-2 rounded-lg border border-slate-200 dark:border-slate-800">
               <div class="text-slate-500 dark:text-slate-400 text-[10px] uppercase font-bold">Cash Sales</div>
-              <div class="font-bold text-teal-600 dark:text-teal-400 mt-0.5" id="miniCashSales">£13.1k</div>
-              <div class="text-[10px] text-slate-400">3 Categories</div>
+              <div class="font-bold text-teal-600 dark:text-teal-400 mt-0.5" id="miniCashSales">—</div>
+              <div class="text-[10px] text-slate-400" id="miniCashCategories">—</div>
             </div>
           </div>
         </div>
@@ -396,16 +437,21 @@
               <i class="fa-solid fa-table-list text-sky-600 dark:text-sky-400"></i>
               Roofing Department SubGroup Performance Matrix
             </h2>
-            <p class="text-xs text-slate-500 dark:text-slate-400">Granular breakdown of period revenue, margins, volumes, and YTD performance</p>
+            <p class="text-xs text-slate-500 dark:text-slate-400">Granular breakdown of period revenue, margins, volumes, and YTD performance — click any Category Description to filter the page to that group</p>
           </div>
 
           <div class="flex items-center gap-2">
+            <button id="btnTableClearSubgroup" class="hidden inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-sky-50 dark:bg-sky-950 hover:bg-sky-100 dark:hover:bg-sky-900 text-sky-700 dark:text-sky-300 text-xs font-semibold border border-sky-200 dark:border-sky-800 transition-colors cursor-pointer">
+              <i class="fa-solid fa-rotate-left text-[10px]"></i>
+              Show All SubGroups
+            </button>
             <span class="text-xs text-slate-500 dark:text-slate-400">Sort By:</span>
             <select id="tableSortBy" class="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1 text-xs text-slate-800 dark:text-slate-200 cursor-pointer shadow-xs">
               <option value="sales">Sales (Highest First)</option>
               <option value="margin">Margin £ (Highest First)</option>
               <option value="margin_pct">Margin % (Highest First)</option>
-              <option value="invoices">Invoice Volume</option>
+              <option value="invoices">Monthly Invoice Volume</option>
+              <option value="ytd_invoices">YTD Invoice Volume</option>
               <option value="credits">Credit Notes</option>
               <option value="subgroup">SubGroup Code</option>
             </select>
@@ -424,16 +470,17 @@
                 <th scope="col" class="py-3 px-4 text-right">Margin (£)</th>
                 <th scope="col" class="py-3 px-4 text-center">Margin %</th>
                 <th scope="col" class="py-3 px-4 text-right">Quantity</th>
-                <th scope="col" class="py-3 px-4 text-center">Inv / Cr</th>
+                <th scope="col" class="py-3 px-4 text-center" title="Monthly / Period Invoice & Credit Transactions">Inv / Cr</th>
                 <th scope="col" class="py-3 px-4 text-right">Return %</th>
                 <th scope="col" class="py-3 px-4 text-right">YTD Sales (£)</th>
+                <th scope="col" class="py-3 px-4 text-right" title="YTD Number of Invoice Transactions">YTD Invoices</th>
                 <th scope="col" class="py-3 px-4 text-center">YTD Margin %</th>
               </tr>
             </thead>
             <tbody id="subgroupsTableBody" class="divide-y divide-slate-100 dark:divide-slate-800">
               <!-- Populated via JavaScript -->
               <tr>
-                <td colspan="11" class="text-center py-8 text-slate-400 dark:text-slate-500">
+                <td colspan="12" class="text-center py-8 text-slate-400 dark:text-slate-500">
                   <i class="fa-solid fa-spinner fa-spin text-lg mb-2"></i>
                   <p>Loading roofing performance records...</p>
                 </td>
@@ -456,26 +503,23 @@
     <section class="bg-slate-100/70 dark:bg-slate-900/50 border-b border-slate-200 dark:border-slate-800 py-3.5">
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-wrap items-center justify-between gap-4">
         <div class="flex flex-wrap items-center gap-3">
+          <!-- Year Selector -->
+          <div class="flex items-center gap-2">
+            <label for="monthlyFilterYear" class="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider">Year:</label>
+            <select id="monthlyFilterYear" class="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-1.5 text-xs font-bold text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500 cursor-pointer shadow-xs">
+              <!-- Populated dynamically via JS -->
+            </select>
+          </div>
+
+          <!-- Focus Month Selector -->
           <div class="flex items-center gap-2">
             <label for="monthlyFilterMonth" class="text-xs font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wider">Focus Month:</label>
             <select id="monthlyFilterMonth" class="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-1.5 text-xs text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500 cursor-pointer shadow-xs">
-              <option value="all">Full Year (Jan - Dec 2026)</option>
-              <option value="1">January 2026</option>
-              <option value="2">February 2026</option>
-              <option value="3">March 2026</option>
-              <option value="4">April 2026</option>
-              <option value="5">May 2026</option>
-              <option value="6">June 2026</option>
-              <option value="7">July 2026</option>
-              <option value="8" selected>August 2026 (Actual Month)</option>
-              <option value="9">September 2026</option>
-              <option value="10">October 2026</option>
-              <option value="11">November 2026</option>
-              <option value="12">December 2026</option>
+              <!-- Populated dynamically via JS based on live calendar date & selected year -->
             </select>
           </div>
           <span class="text-xs px-2.5 py-1 rounded bg-sky-50 dark:bg-sky-950 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 font-semibold" id="monthlyStatusBadge">
-            August 2026: Actuals Available
+            Loading...
           </span>
         </div>
 
@@ -496,48 +540,50 @@
         <!-- Scorecard 1: Actual vs Budget (Sales) -->
         <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-xs relative">
           <div class="flex items-center justify-between mb-2">
-            <span class="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider" id="lblMonthActual">August Actual Sales</span>
+            <span class="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider" id="lblMonthActual">Actual Sales</span>
             <div class="w-8 h-8 rounded-lg bg-sky-50 dark:bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center text-sm">
               <i class="fa-solid fa-bullseye"></i>
             </div>
           </div>
           <div class="text-2xl font-black text-slate-900 dark:text-white tracking-tight" id="mbActualSales">—</div>
-          <div class="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
-            <span class="text-slate-500 dark:text-slate-400">Budget: <strong id="mbBudgetSales" class="text-slate-700 dark:text-slate-200">—</strong></span>
+          <div id="mbActualSubNote" class="hidden text-[11px] text-slate-500 dark:text-slate-400 mt-1"></div>
+          <div class="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+            <span class="text-slate-500 dark:text-slate-400"><span id="lblBudgetSubLabel">Budget:</span> <strong id="mbBudgetSales" class="text-slate-700 dark:text-slate-200">—</strong></span>
             <span id="mbVarBudgetBadge" class="px-2 py-0.5 rounded font-bold text-[11px] text-slate-400">
               —
             </span>
           </div>
         </div>
 
-        <!-- Scorecard 2: Actual vs Last Year (Same Month) -->
+        <!-- Scorecard 2: Actual vs Last Year (Same Month / Full YTD) -->
         <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-xs relative">
           <div class="flex items-center justify-between mb-2">
-            <span class="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">vs Last Year</span>
+            <span class="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider" id="lblMonthPrior">vs Last Year</span>
             <div class="w-8 h-8 rounded-lg bg-amber-50 dark:bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center text-sm">
               <i class="fa-solid fa-arrow-trend-up"></i>
             </div>
           </div>
           <div class="text-2xl font-black text-slate-900 dark:text-white tracking-tight" id="mbVarPriorSales">—</div>
-          <div class="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
-            <span class="text-slate-500 dark:text-slate-400">Last Year: <strong id="mbPriorSales" class="text-slate-700 dark:text-slate-200">—</strong></span>
+          <div class="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+            <span class="text-slate-500 dark:text-slate-400"><span id="lblPriorSubLabel">Last Year:</span> <strong id="mbPriorSales" class="text-slate-700 dark:text-slate-200">—</strong></span>
             <span id="mbVarPriorBadge" class="px-2 py-0.5 rounded font-bold text-[11px] text-slate-400">
               —
             </span>
           </div>
         </div>
 
-        <!-- Scorecard 3: Cumulative YTD vs Annual Target -->
+        <!-- Scorecard 3: Cumulative YTD / Annual Target Pacing -->
         <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-xs relative">
           <div class="flex items-center justify-between mb-2">
-            <span class="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Year-to-Date Performance</span>
+            <span class="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider" id="lblYtdCardTitle">Year-to-Date Performance</span>
             <div class="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center text-sm">
               <i class="fa-solid fa-calendar-week"></i>
             </div>
           </div>
           <div class="text-2xl font-black text-slate-900 dark:text-white tracking-tight" id="mbYtdActual">—</div>
-          <div class="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
-            <span class="text-slate-500 dark:text-slate-400">YTD Budget: <strong id="mbYtdBudget" class="text-slate-700 dark:text-slate-200">—</strong></span>
+          <div id="mbYtdPacingNote" class="hidden text-[11px] text-slate-500 dark:text-slate-400 mt-1"></div>
+          <div class="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+            <span class="text-slate-500 dark:text-slate-400"><span id="lblYtdSubLabel">YTD Budget:</span> <strong id="mbYtdBudget" class="text-slate-700 dark:text-slate-200">—</strong></span>
             <span id="mbYtdVarianceBadge" class="font-bold text-slate-400">—</span>
           </div>
         </div>
@@ -550,7 +596,7 @@
           <div>
             <h2 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <i class="fa-solid fa-chart-line text-sky-600 dark:text-sky-400"></i>
-              Performance Comparison: Budget, Actual / YTD & Last Year (2026)
+              <span id="monthlyChartTitle">Performance Comparison: Budget, Actual / YTD & Last Year</span>
             </h2>
             <p class="text-xs text-slate-500 dark:text-slate-400">Tracking monthly pacing against target and historical prior year trajectory</p>
           </div>
@@ -581,7 +627,7 @@
           </span>
           <span class="flex items-center gap-2 text-amber-600 dark:text-amber-400">
             <span class="w-3.5 h-1 bg-amber-500 dark:bg-amber-400 inline-block rounded"></span>
-            <strong>Last Year (2025)</strong>
+            <strong id="lblPriorYearLegend">Last Year</strong>
           </span>
         </div>
       </div>
@@ -592,7 +638,7 @@
           <div>
             <h2 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <i class="fa-solid fa-table text-sky-600 dark:text-sky-400"></i>
-              Full Year Monthly Performance & Budget Variance Table (2026)
+              <span id="monthlyTableTitle">Monthly Performance & Budget Variance Table</span>
             </h2>
             <p class="text-xs text-slate-500 dark:text-slate-400">Monthly breakdown of actuals, budgets, prior year benchmarks, and Up/Down status</p>
           </div>
@@ -607,7 +653,7 @@
                 <th class="py-3 px-4 text-right">Budget Sales (£)</th>
                 <th class="py-3 px-4 text-right">Var vs Budget (£)</th>
                 <th class="py-3 px-4 text-center">vs Budget %</th>
-                <th class="py-3 px-4 text-right">Last Year Sales (£)</th>
+                <th class="py-3 px-4 text-right" id="thPriorYearSales">Last Year Sales (£)</th>
                 <th class="py-3 px-4 text-right">Var vs Last Year (£)</th>
                 <th class="py-3 px-4 text-center">vs Last Year %</th>
                 <th class="py-3 px-4 text-center">Monthly Status</th>
@@ -624,6 +670,124 @@
         </div>
       </div>
 
+    </main>
+  </div>
+
+  <!-- ==================== VIEW 3: YEARLY PERFORMANCE HISTORY ==================== -->
+  <div id="viewHistory" class="hidden">
+    <section class="bg-slate-100/70 dark:bg-slate-900/50 border-b border-slate-200 dark:border-slate-800 py-3.5">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-wrap items-center justify-between gap-4">
+        <div class="flex items-center gap-3">
+          <span class="text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider flex items-center gap-2">
+            <i class="fa-solid fa-layer-group text-sky-600 dark:text-sky-400"></i>
+            Multi-Year Annual History & Performance Tracker
+          </span>
+          <span id="historySubtitleBadge" class="text-xs px-2.5 py-1 rounded bg-sky-50 dark:bg-sky-950 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 font-semibold">
+            Auto-grouped by imported year
+          </span>
+        </div>
+        <div class="flex items-center gap-2">
+          <button id="btnHistoryUpload" class="admin-only px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-2 shadow-xs transition-colors">
+            <i class="fa-solid fa-cloud-arrow-up"></i>
+            Import Monthly Figures
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+      <!-- Yearly History Summary Cards -->
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-xs">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider" id="histCurrentYearLabel">Current Year YTD</span>
+            <div class="w-8 h-8 rounded-lg bg-sky-50 dark:bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center text-sm">
+              <i class="fa-solid fa-calendar-day"></i>
+            </div>
+          </div>
+          <div class="text-2xl font-black text-slate-900 dark:text-white tracking-tight" id="histCurrentYearSales">—</div>
+          <div class="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
+            <span class="text-slate-500 dark:text-slate-400" id="histCurrentYearSub">—</span>
+            <span id="histCurrentYearBadge" class="font-bold text-slate-400">—</span>
+          </div>
+        </div>
+
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-xs">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Best Performing Year</span>
+            <div class="w-8 h-8 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center text-sm">
+              <i class="fa-solid fa-trophy"></i>
+            </div>
+          </div>
+          <div class="text-2xl font-black text-emerald-600 dark:text-emerald-400 tracking-tight" id="histBestYearLabel">—</div>
+          <div class="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
+            <span class="text-slate-500 dark:text-slate-400">Recorded Revenue:</span>
+            <strong id="histBestYearSales" class="text-slate-800 dark:text-slate-200">—</strong>
+          </div>
+        </div>
+
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-xs">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">All-Time Tracked Sales</span>
+            <div class="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center text-sm">
+              <i class="fa-solid fa-landmark"></i>
+            </div>
+          </div>
+          <div class="text-2xl font-black text-slate-900 dark:text-white tracking-tight" id="histTotalSales">—</div>
+          <div class="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
+            <span class="text-slate-500 dark:text-slate-400">Years on Record:</span>
+            <strong id="histTrackedYearsCount" class="text-slate-800 dark:text-slate-200">—</strong>
+          </div>
+        </div>
+      </div>
+
+      <!-- Multi-Year Comparison Chart -->
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-xs">
+        <div class="flex flex-wrap items-center justify-between gap-4 mb-4">
+          <div>
+            <h2 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <i class="fa-solid fa-chart-column text-sky-600 dark:text-sky-400"></i>
+              Year-on-Year Revenue Performance (Actual vs Budget Target)
+            </h2>
+            <p class="text-xs text-slate-500 dark:text-slate-400">Automatically expands whenever monthly figures from a new year are imported</p>
+          </div>
+        </div>
+        <div class="relative h-72">
+          <canvas id="chartYearlyHistory"></canvas>
+        </div>
+      </div>
+
+      <!-- Annual Performance History Table -->
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs overflow-hidden">
+        <div class="p-4 sm:px-6 border-b border-slate-200 dark:border-slate-800">
+          <h2 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <i class="fa-solid fa-table-list text-sky-600 dark:text-sky-400"></i>
+            Annual Performance Ledger
+          </h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400">Click any year to open its full 12-month breakdown in Monthly Budget vs Actual</p>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs text-slate-700 dark:text-slate-300">
+            <thead class="bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400 uppercase font-semibold text-[11px] border-b border-slate-200 dark:border-slate-800">
+              <tr>
+                <th class="py-3 px-4">Year</th>
+                <th class="py-3 px-4 text-center">Status</th>
+                <th class="py-3 px-4 text-center">Months Recorded</th>
+                <th class="py-3 px-4 text-right">Actual Sales (£)</th>
+                <th class="py-3 px-4 text-right">YTD / Annual Budget (£)</th>
+                <th class="py-3 px-4 text-right">Var vs Budget</th>
+                <th class="py-3 px-4 text-right">YoY vs Prior Year</th>
+                <th class="py-3 px-4 text-center">Gross Margin %</th>
+                <th class="py-3 px-4">Best Month</th>
+                <th class="py-3 px-4 text-center">Action</th>
+              </tr>
+            </thead>
+            <tbody id="yearlyHistoryTableBody" class="divide-y divide-slate-100 dark:divide-slate-800">
+              <!-- Populated via JS -->
+            </tbody>
+          </table>
+        </div>
+      </div>
     </main>
   </div>
 
@@ -646,30 +810,27 @@
       </div>
 
       <form id="formEditBudget" class="space-y-4">
-        <!-- Month Selection -->
-        <div>
-          <label for="editSelectMonth" class="block text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider mb-1">Select Month:</label>
-          <select id="editSelectMonth" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-sky-500 focus:outline-none">
-            <option value="1">January 2026</option>
-            <option value="2">February 2026</option>
-            <option value="3">March 2026</option>
-            <option value="4">April 2026</option>
-            <option value="5">May 2026</option>
-            <option value="6">June 2026</option>
-            <option value="7">July 2026</option>
-            <option value="8" selected>August 2026</option>
-            <option value="9">September 2026</option>
-            <option value="10">October 2026</option>
-            <option value="11">November 2026</option>
-            <option value="12">December 2026</option>
-          </select>
+        <!-- Year & Month Selection -->
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label for="editSelectYear" class="block text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider mb-1">Select Year:</label>
+            <select id="editSelectYear" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs font-bold text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-sky-500 focus:outline-none">
+              <!-- Populated dynamically via JS -->
+            </select>
+          </div>
+          <div>
+            <label for="editSelectMonth" class="block text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider mb-1">Select Month:</label>
+            <select id="editSelectMonth" class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-sky-500 focus:outline-none">
+              <!-- Populated dynamically via JS -->
+            </select>
+          </div>
         </div>
 
         <!-- Section 1: Budget Target -->
         <div class="p-3.5 rounded-xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-100 dark:border-indigo-900/40 space-y-2">
           <div class="flex items-center gap-1.5 text-xs font-bold text-indigo-700 dark:text-indigo-400 uppercase tracking-wider">
             <i class="fa-solid fa-bullseye text-[11px]"></i>
-            <span>1. Budget Target (2026)</span>
+            <span id="editBudgetTargetHeading">1. Budget Target</span>
           </div>
           <div>
             <label for="inputBudgetSales" class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Budget Sales (£):</label>
@@ -682,7 +843,7 @@
           <div class="flex items-center justify-between">
             <div class="flex items-center gap-1.5 text-xs font-bold text-sky-700 dark:text-sky-400 uppercase tracking-wider">
               <i class="fa-solid fa-chart-line text-[11px]"></i>
-              <span>2. Actual Sales (For This Month)</span>
+              <span id="editActualHeading">2. Actual Sales (For This Month)</span>
             </div>
             <span class="text-[10px] text-slate-400">Direct Entry / Override</span>
           </div>
@@ -693,15 +854,18 @@
           <p class="text-[10px] text-slate-500 dark:text-slate-400">Enter actual sales for this month. Leave blank to clear manual entry or use uploaded CSV data.</p>
         </div>
 
-        <!-- Section 3: Last Year Benchmark (Same Month 2025) -->
+        <!-- Section 3: Last Year Benchmark -->
         <div class="p-3.5 rounded-xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-100 dark:border-amber-900/40 space-y-2">
-          <div class="flex items-center gap-1.5 text-xs font-bold text-amber-700 dark:text-amber-400 uppercase tracking-wider">
-            <i class="fa-solid fa-clock-rotate-left text-[11px]"></i>
-            <span>3. Last Year Figures (Same Month 2025)</span>
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-1.5 text-xs font-bold text-amber-700 dark:text-amber-400 uppercase tracking-wider">
+              <i class="fa-solid fa-clock-rotate-left text-[11px]"></i>
+              <span id="editPriorYearHeading">3. Last Year Figures</span>
+            </div>
+            <span id="editPriorYearHint" class="text-[10px] text-amber-600 dark:text-amber-400 hidden">Auto-linked from prior year</span>
           </div>
           <div>
             <label for="inputPriorSales" class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Last Year Sales (£):</label>
-            <input type="number" step="0.01" id="inputPriorSales" class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono font-semibold text-amber-700 dark:text-amber-400" placeholder="e.g. 185200.00" required>
+            <input type="number" step="0.01" id="inputPriorSales" class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono font-semibold text-amber-700 dark:text-amber-400" placeholder="e.g. 185200.00 (0 = auto-pull from prior year)" required>
           </div>
         </div>
 
@@ -746,17 +910,18 @@
 
       <!-- Ingestion Mode Selection -->
       <div class="bg-slate-50 dark:bg-slate-950/60 p-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs space-y-2">
-        <div class="font-semibold text-slate-700 dark:text-slate-300">Ingestion Behavior:</div>
-        <div class="flex items-center gap-4">
+        <div class="font-semibold text-slate-700 dark:text-slate-300">Ingestion Behavior (Year & Month Auto-Recognized):</div>
+        <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
           <label class="inline-flex items-center gap-1.5 cursor-pointer">
-            <input type="radio" name="uploadMode" value="append" checked class="text-sky-600 focus:ring-sky-500">
-            <span class="text-slate-700 dark:text-slate-300 font-medium">Incremental Append (New Monthly Batch)</span>
+            <input type="radio" name="uploadMode" value="overwrite" checked class="text-sky-600 focus:ring-sky-500">
+            <span class="text-slate-700 dark:text-slate-300 font-medium">Add / Update Month (Recommended)</span>
           </label>
           <label class="inline-flex items-center gap-1.5 cursor-pointer">
-            <input type="radio" name="uploadMode" value="overwrite" class="text-sky-600 focus:ring-sky-500">
-            <span class="text-slate-700 dark:text-slate-300">Replace/Update existing for this date</span>
+            <input type="radio" name="uploadMode" value="append" class="text-sky-600 focus:ring-sky-500">
+            <span class="text-slate-700 dark:text-slate-300">Append Without Replacing</span>
           </label>
         </div>
+        <p class="text-[11px] text-slate-500 dark:text-slate-400">All other months and years are preserved automatically; matching period dates update cleanly without duplicates.</p>
       </div>
 
       <!-- Tab Switcher: File Upload vs Paste Text -->
@@ -793,13 +958,19 @@
         <textarea id="pasteContent" rows="8" placeholder="Date	TOSM	TOSM description	SubGroup	SubGroup description	Sales	Cost	Margin..." class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg p-3 text-xs text-slate-800 dark:text-slate-200 font-mono focus:ring-2 focus:ring-sky-500 focus:outline-none"></textarea>
       </div>
 
+      <!-- Auto-Detected Period Preview Banner -->
+      <div id="uploadDetectedPeriodBanner" class="hidden p-3 rounded-lg text-xs bg-sky-50 dark:bg-sky-950/60 text-sky-800 dark:text-sky-200 border border-sky-200 dark:border-sky-800 flex items-center gap-2">
+        <i class="fa-solid fa-calendar-check text-sky-600 dark:text-sky-400"></i>
+        <span id="uploadDetectedPeriodText"></span>
+      </div>
+
       <!-- Upload Status / Error Display -->
       <div id="uploadStatus" class="hidden p-3 rounded-lg text-xs"></div>
 
       <!-- Modal Footer -->
       <div class="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
         <div class="flex items-center gap-3">
-          <button id="btnResetSeed" class="text-xs text-slate-500 dark:text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 font-medium transition-colors flex items-center gap-1.5" title="Reset database to the baseline August 2026 dataset">
+          <button id="btnResetSeed" class="text-xs text-slate-500 dark:text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 font-medium transition-colors flex items-center gap-1.5" title="Reset database to the baseline sample dataset">
             <i class="fa-solid fa-rotate-left"></i> Reset to Sample Data
           </button>
           <button id="btnClearAllData" class="text-xs text-rose-500 dark:text-rose-400 hover:text-rose-700 dark:hover:text-rose-300 font-medium transition-colors flex items-center gap-1.5" title="Clear all imported sales records and batches to start fresh">
@@ -843,6 +1014,7 @@
             <tr>
               <th class="p-2.5">Batch</th>
               <th class="p-2.5">Filename</th>
+              <th class="p-2.5 text-center">Year</th>
               <th class="p-2.5 text-right">Rows</th>
               <th class="p-2.5 text-right">Period Sales</th>
               <th class="p-2.5">Period Date</th>
